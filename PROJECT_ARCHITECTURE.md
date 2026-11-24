@@ -502,8 +502,9 @@ chosen from the zoom (`lod_for_zoom`: 200/32 far out to 2 500/240 close in) and 
 UI can say "showing 600 of 12 431 in view" instead of showing a fraction silently. The basemap is still
 direct OSM raster tiles in the web view: no density grid, no `geopoint://` tile cache, no incremental
 paging past the cap, and no geometry filtering beyond the bbox. `gx:Track` placemarks are indexed as line parts, so they are
-drawn, measured and selected like any other line; `Model` placemarks and overlays still have no
-locatable geometry and are reported in the capability list.
+drawn, measured and selected like any other line; A `Model` placemark is located from its
+`<Model><Location>` and indexed as a one-point path (a model without a `Location` has no location and
+is reported); image overlays still have no locatable geometry.
 
 **Browser demo mode.** When the front end runs outside the Tauri shell there is no index and no core,
 so `src/demo.ts` answers the same four read commands (`list_datasets`, `map_shapes`, `preview_area`,

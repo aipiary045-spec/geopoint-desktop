@@ -68,6 +68,8 @@ enum Pending {
     StyleUrl,
     Coordinates,
     Coord,
+    Longitude,
+    Latitude,
     Value,
     SimpleData,
     When,
@@ -84,6 +86,8 @@ impl Pending {
             "styleUrl" => Pending::StyleUrl,
             "coordinates" => Pending::Coordinates,
             "coord" => Pending::Coord,
+            "longitude" => Pending::Longitude,
+            "latitude" => Pending::Latitude,
             "value" => Pending::Value,
             "SimpleData" => Pending::SimpleData,
             "when" => Pending::When,
@@ -117,10 +121,16 @@ struct Capture {
     style_url: Option<String>,
     geom: Option<(String, String)>,
     coords: Vec<(String, String)>,
-    /// Finished `gx:Track` paths, one string per track.
-    tracks: Vec<String>,
+    /// Finished locatable paths: one entry per `gx:Track`, plus a single
+    /// position for each `Model` location.
+    paths: Vec<String>,
     /// Positions of the track currently open, if any.
     track_open: Vec<String>,
+    /// True between `<Model>` and `</Model>`, so `<longitude>` inside its
+    /// `Location` is not mistaken for a `LookAt`/`Camera` direction.
+    model_open: bool,
+    model_lon: Option<String>,
+    model_lat: Option<String>,
     attrs: Vec<(String, String)>,
     time_begin: Option<String>,
     time_end: Option<String>,
@@ -138,8 +148,11 @@ impl Capture {
             style_url: None,
             geom: None,
             coords: Vec::new(),
-            tracks: Vec::new(),
+            paths: Vec::new(),
             track_open: Vec::new(),
+            model_open: false,
+            model_lon: None,
+            model_lat: None,
             attrs: Vec::new(),
             time_begin: None,
             time_end: None,
@@ -372,6 +385,9 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                         // fused into one line with phantom segments.
                         c.track_open.clear();
                     }
+                    if local == "Model" {
+                        c.model_open = true;
+                    }
                     if local == "Data" {
                         data_key = e
                             .attributes()
@@ -560,7 +576,17 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                 if closed_local == "Track" {
                     if let Some(c) = cap.as_mut() {
                         if !c.track_open.is_empty() {
-                            c.tracks.push(std::mem::take(&mut c.track_open).join(" "));
+                            c.paths.push(std::mem::take(&mut c.track_open).join(" "));
+                        }
+                    }
+                }
+                if closed_local == "Model" {
+                    if let Some(c) = cap.as_mut() {
+                        c.model_open = false;
+                        if let (Some(lon), Some(lat)) = (c.model_lon.take(), c.model_lat.take()) {
+                            if let Some(point) = crate::tree::lon_lat_pair(&lon, &lat) {
+                                c.paths.push(point);
+                            }
                         }
                     }
                 }
@@ -797,6 +823,20 @@ fn flush(
                 }
             }
         }
+        Pending::Longitude => {
+            if let Some(c) = cap.as_mut() {
+                if c.model_open {
+                    c.model_lon = Some(value);
+                }
+            }
+        }
+        Pending::Latitude => {
+            if let Some(c) = cap.as_mut() {
+                if c.model_open {
+                    c.model_lat = Some(value);
+                }
+            }
+        }
         Pending::Value => {
             if let (Some(c), Some(key)) = (cap.as_mut(), keys.0) {
                 c.attrs.push((key.clone(), value));
@@ -840,7 +880,7 @@ fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
         .filter(|(role, _)| role != "path")
         .map(|(_, t)| t.clone())
         .collect();
-    let mut paths = c.tracks;
+    let mut paths = c.paths;
     if !c.track_open.is_empty() {
         paths.push(c.track_open.join(" "));
     }

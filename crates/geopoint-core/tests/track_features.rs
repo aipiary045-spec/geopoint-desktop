@@ -6,10 +6,11 @@
 //! These tests pin the behaviour that fixes that, and that a MultiTrack's legs
 //! stay separate instead of being joined by phantom segments.
 
-use geopoint_core::ingest::ingest;
-use geopoint_core::kmz::ArchiveLimits;
+mod common;
+
+use common::{id_of, ingest_kml};
 use geopoint_core::search::{select_circle, Circle};
-use geopoint_core::store::{MapGeometry, Store};
+use geopoint_core::store::MapGeometry;
 
 const KML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
@@ -36,30 +37,8 @@ const KML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </kml>
 "#;
 
-fn setup() -> (Store, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("source.kml");
-    std::fs::write(&path, KML).unwrap();
-    let mut store = Store::open(&dir.path().join("lib.db")).unwrap();
-    ingest(
-        &path,
-        &mut store,
-        &dir.path().join("scratch"),
-        "tracks",
-        &ArchiveLimits::default(),
-    )
-    .unwrap();
-    (store, dir)
-}
-
-fn id_of(store: &Store, name: &str) -> i64 {
-    store
-        .features_all(1, 100)
-        .unwrap()
-        .into_iter()
-        .find(|f| f.name.as_deref() == Some(name))
-        .unwrap_or_else(|| panic!("no feature named {name}"))
-        .id
+fn setup() -> (geopoint_core::store::Store, tempfile::TempDir) {
+    ingest_kml(KML, "tracks")
 }
 
 #[test]

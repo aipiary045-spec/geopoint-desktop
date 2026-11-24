@@ -201,33 +201,47 @@ impl Document {
         }
     }
 
-    /// `gx:Track` paths in a subtree. Track is not a KML geometry, so without
-    /// this a track placemark is indexed with no location and cannot be
-    /// selected, measured or drawn.
-    fn track_paths(&self, id: NodeId) -> Vec<String> {
+    /// Geometry that is not written in `<coordinates>`: `gx:Track` positions
+    /// and a `Model`'s `<Location>`. Without these the placemark is indexed
+    /// with no location, so no area query can ever select it.
+    fn locatable_paths(&self, id: NodeId) -> Vec<String> {
         let mut paths = Vec::new();
-        self.collect_track_paths(id, &mut paths);
+        self.collect_locatable_paths(id, &mut paths);
         paths
     }
 
-    fn collect_track_paths(&self, id: NodeId, out: &mut Vec<String>) {
+    fn collect_locatable_paths(&self, id: NodeId, out: &mut Vec<String>) {
         let n = &self.nodes[id];
-        if n.local == "Track" {
-            let mut positions: Vec<String> = Vec::new();
-            for c in &n.children {
-                if self.nodes[*c].local == "coord" {
-                    if let Some(p) = track_coord(&self.text(*c)) {
-                        positions.push(p);
+        match n.local.as_str() {
+            "Track" => {
+                let mut positions: Vec<String> = Vec::new();
+                for c in &n.children {
+                    if self.nodes[*c].local == "coord" {
+                        if let Some(p) = track_coord(&self.text(*c)) {
+                            positions.push(p);
+                        }
+                    }
+                }
+                if !positions.is_empty() {
+                    out.push(positions.join(" "));
+                }
+                return;
+            }
+            "Model" => {
+                if let Some(location) = self.child(id, "Location") {
+                    let lon = self.child_text(location, "longitude");
+                    let lat = self.child_text(location, "latitude");
+                    if let (Some(lon), Some(lat)) = (lon, lat) {
+                        if let Some(point) = lon_lat_pair(&lon, &lat) {
+                            out.push(point);
+                        }
                     }
                 }
             }
-            if !positions.is_empty() {
-                out.push(positions.join(" "));
-            }
-            return;
+            _ => {}
         }
         for c in &n.children {
-            self.collect_track_paths(*c, out);
+            self.collect_locatable_paths(*c, out);
         }
     }
 
@@ -339,7 +353,7 @@ impl Document {
             }
         });
 
-        let paths = self.track_paths(id);
+        let paths = self.locatable_paths(id);
 
         let mut coord_texts = Vec::new();
         if let Some(g) = geom {
@@ -503,6 +517,14 @@ pub fn bounds_of(coordinate_texts: &[String]) -> Option<(f64, f64, f64, f64)> {
         }
     }
     b
+}
+
+/// A `longitude`/`latitude` pair as KML coordinate text, when both are numbers.
+pub(crate) fn lon_lat_pair(lon: &str, lat: &str) -> Option<String> {
+    let (lon, lat) = (lon.trim(), lat.trim());
+    lon.parse::<f64>().ok()?;
+    lat.parse::<f64>().ok()?;
+    Some(format!("{lon},{lat}"))
 }
 
 /// One `gx:coord` value ("lon lat alt") as a KML coordinate pair.

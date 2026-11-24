@@ -1009,5 +1009,32 @@ crosses between points, exclusion when the area is elsewhere, drawn as a line, M
 50 m circle, export validates and keeps `<gx:Track>`/`<when>`, nothing from outside the area). clippy
 `-D warnings` and `fmt --check` clean. Not verified: Windows, a real KMZ, Google Earth.
 
-Remaining gap: `<Model>` and image overlays still have no locatable geometry, so an area query cannot
-select them; they stay preserved in the original and reported.
+Remaining gap at that point: `<Model>` and image overlays had no locatable geometry, so an area query
+could not select them. `Model` was addressed in the next entry; overlays still cannot be selected.
+
+### 2026-11-24 (models) — a model has a location, and the geometry writer stopped being copied
+
+Reviewing the track change found one real defect and one duplicated idea:
+
+* **Defect:** the two insert paths (`import_dataset` and `insert_feature_row`) numbered polygon ring
+  parts differently, so for a placemark holding both paths and rings the `part` sequence could
+  interleave them. Nothing in the fixtures did that, which is exactly why it survived.
+* **Duplication:** geometry insertion, part ordering and the role/order rules for measurement were
+  written twice. There is now one `geometry_parts()` iterator — coords text and paths as `path`, rings
+  as `outer` then `inner` — consumed by both `insert_geometry_parts()` and the measurement pass, so the
+  two cannot drift. The new test fixtures were also copied per file; they now live in
+  `tests/common/mod.rs` for core and app.
+
+`Model` support: a 3D model's position lives in `<Model><Location><longitude>/<latitude>`, so it is now
+read as a one-point path. That gives the placemark a bbox, makes it selectable by any area containing
+that point, draws it as a point and counts it as a point in the preview. The capture is guarded by a
+`model_open` flag, so `<LookAt>`/`<Camera>` longitude and latitude are never mistaken for a location.
+A `Model` without a `<Location>` still has no location: inventing one would be worse than reporting it,
+and it remains in the capability list.
+
+Verified: `cargo test --workspace` **134 passed** (was 128) — 5 new core tests in
+`crates/geopoint-core/tests/model_features.rs` (indexed and selected, drawn as a point, markup verbatim,
+a viewpoint is not a location, a model without a location stays unlocatable) and 1 new app test in
+`crates/geopoint-app/tests/models.rs` (preview 1, export validates, `<Model>`/`<Location>` kept,
+outside feature excluded). clippy `-D warnings` and `fmt --check` clean. Not verified: Windows, a real
+KMZ, Google Earth.

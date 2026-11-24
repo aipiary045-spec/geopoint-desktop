@@ -371,29 +371,7 @@ impl Store {
             )?;
             let feature_id = tx.last_insert_rowid();
 
-            let mut part: i64 = 0;
-            if let Some(c) = &feature.coords_text {
-                tx.execute(
-                    "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, 'path', ?3)",
-                    params![feature_id, part, c],
-                )?;
-                part += 1;
-            }
-            // Tracks are stored like lines, one part per track.
-            for path in &feature.paths {
-                tx.execute(
-                    "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, 'path', ?3)",
-                    params![feature_id, part, path],
-                )?;
-                part += 1;
-            }
-            for (i, ring) in feature.rings.iter().enumerate() {
-                let role = if i == 0 { "outer" } else { "inner" };
-                tx.execute(
-                    "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, ?3, ?4)",
-                    params![feature_id, i as i64, role, ring],
-                )?;
-            }
+            insert_geometry_parts(&tx, feature_id, feature)?;
             for (key, value) in &feature.attributes {
                 tx.execute(
                     "INSERT OR REPLACE INTO attribute(feature_id, key, value) VALUES(?1, ?2, ?3)",
@@ -960,17 +938,8 @@ impl Store {
 
         // Measured here, from the parts already in hand, so the import does not
         // need a second pass over the geometry table.
-        let mut roles: Vec<(&str, &str)> = Vec::with_capacity(1 + f.paths.len() + f.rings.len());
-        if let Some(c) = &f.coords_text {
-            roles.push(("path", c.as_str()));
-        }
-        for path in &f.paths {
-            roles.push(("path", path.as_str()));
-        }
-        for (i, ring) in f.rings.iter().enumerate() {
-            roles.push((if i == 0 { "outer" } else { "inner" }, ring.as_str()));
-        }
-        let totals = crate::measure::measure_roles(&roles);
+        let parts: Vec<(&str, &str)> = geometry_parts(f).collect();
+        let totals = crate::measure::measure_roles(&parts);
 
         self.conn.execute(
             "INSERT INTO feature(dataset_id, folder_id, source_id, name, description, geom_type,
@@ -1005,30 +974,7 @@ impl Store {
         )?;
         let feature_id = self.conn.last_insert_rowid();
 
-        let mut part: i64 = 0;
-        if let Some(c) = &f.coords_text {
-            self.conn.execute(
-                "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, 'path', ?3)",
-                params![feature_id, part, c],
-            )?;
-            part += 1;
-        }
-        // Tracks are stored like lines, one part per track, so a MultiTrack
-        // keeps its legs separate instead of gaining phantom connecting lines.
-        for path in &f.paths {
-            self.conn.execute(
-                "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, 'path', ?3)",
-                params![feature_id, part, path],
-            )?;
-            part += 1;
-        }
-        for (i, ring) in f.rings.iter().enumerate() {
-            let role = if i == 0 { "outer" } else { "inner" };
-            self.conn.execute(
-                "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, ?3, ?4)",
-                params![feature_id, part + i as i64, role, ring],
-            )?;
-        }
+        insert_geometry_parts(&self.conn, feature_id, f)?;
         for (key, value) in &f.attributes {
             self.conn.execute(
                 "INSERT OR REPLACE INTO attribute(feature_id, key, value) VALUES(?1, ?2, ?3)",
@@ -1310,6 +1256,40 @@ fn fts_query(input: &str) -> Option<String> {
 
 /// Turn stored geometry rows into drawable parts.
 ///
+/// Write a feature's geometry parts: its paths first (points, lines, tracks and
+/// model locations), then polygon rings, numbered in one sequence so part order
+/// is stable for the map and for measurement.
+fn insert_geometry_parts(
+    conn: &Connection,
+    feature_id: FeatureId,
+    f: &Feature,
+) -> Result<(), rusqlite::Error> {
+    for (part, (role, coords)) in geometry_parts(f).enumerate() {
+        conn.execute(
+            "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, ?3, ?4)",
+            params![feature_id, part as i64, role, coords],
+        )?;
+    }
+    Ok(())
+}
+
+/// A feature's geometry parts in order, as `(role, coordinates)`.
+///
+/// The single source of truth for what a path, an outer ring and a hole are,
+/// shared by insertion and by the measurement pass, so the two cannot drift.
+fn geometry_parts(f: &Feature) -> impl Iterator<Item = (&'static str, &str)> {
+    f.coords_text
+        .iter()
+        .map(|c| ("path", c.as_str()))
+        .chain(f.paths.iter().map(|p| ("path", p.as_str())))
+        .chain(
+            f.rings
+                .iter()
+                .enumerate()
+                .map(|(i, ring)| (if i == 0 { "outer" } else { "inner" }, ring.as_str())),
+        )
+}
+
 /// `outer` starts a polygon, `inner` adds a hole to it, and any other role is a
 /// point (one coordinate) or a path (more). A hole with no outer ring is drawn
 /// as a path rather than dropped, so nothing disappears silently.

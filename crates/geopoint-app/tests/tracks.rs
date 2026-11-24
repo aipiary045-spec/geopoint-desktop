@@ -4,12 +4,13 @@
 //! user actually takes: import, preview an area that crosses the track, then
 //! export it with the track's own markup intact.
 
-use std::io::Write;
-use std::path::Path;
+mod common;
 
+use common::{make_kmz, read_kml};
 use geopoint_app::area::{Area, ExportMode};
 use geopoint_app::Library;
 use geopoint_core::search::Circle;
+use std::path::Path;
 
 const KML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
@@ -28,23 +29,13 @@ const KML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </kml>
 "#;
 
-fn make_kmz(path: &Path) {
-    let mut zw = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    let opts = zip::write::SimpleFileOptions::default();
-    zw.start_file("doc.kml", opts).unwrap();
-    zw.write_all(KML.as_bytes()).unwrap();
-    zw.finish().unwrap();
-}
-
-fn read_kml(path: &Path) -> String {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
-    let name = (0..zip.len())
-        .map(|i| zip.by_index(i).unwrap().name().to_string())
-        .find(|n| n.ends_with(".kml"))
-        .unwrap();
-    let mut kml = String::new();
-    std::io::Read::read_to_string(&mut zip.by_name(&name).unwrap(), &mut kml).unwrap();
-    kml
+fn library(dir: &Path) -> (Library, i64) {
+    let src = dir.join("input.kmz");
+    make_kmz(&src, KML);
+    let root = dir.join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, Some("Tracks")).unwrap();
+    (lib, imported.dataset_id)
 }
 
 /// 50 m around the middle of the track: no track point is that close, so only
@@ -60,15 +51,9 @@ fn crossing_circle() -> Area {
 #[test]
 fn a_track_is_previewed_and_exported() {
     let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("input.kmz");
-    make_kmz(&src);
-    let root = dir.path().join("library");
-    let mut lib = Library::open(&root).unwrap();
-    let imported = lib.import(&src, Some("Tracks")).unwrap();
+    let (lib, dataset) = library(dir.path());
 
-    let preview = lib
-        .preview_area(imported.dataset_id, &crossing_circle())
-        .unwrap();
+    let preview = lib.preview_area(dataset, &crossing_circle()).unwrap();
     assert_eq!(preview.count, 1, "track not selected by a crossing area");
     assert_eq!(preview.sample, vec!["Morning ride".to_string()]);
     // Whole-feature export: the full ~1.33 km track is counted, not just the
@@ -79,10 +64,10 @@ fn a_track_is_previewed_and_exported() {
         preview.totals.length_m
     );
 
-    let out = root.join("exports").join("track.kmz");
+    let out = dir.path().join("library/exports/track.kmz");
     let result = lib
         .export_area(
-            imported.dataset_id,
+            dataset,
             &crossing_circle(),
             ExportMode::WholeFeatures,
             &out,
@@ -115,15 +100,11 @@ fn a_track_is_previewed_and_exported() {
 #[test]
 fn a_track_outside_the_area_is_not_previewed() {
     let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("input.kmz");
-    make_kmz(&src);
-    let root = dir.path().join("library");
-    let mut lib = Library::open(&root).unwrap();
-    let imported = lib.import(&src, Some("Tracks")).unwrap();
+    let (lib, dataset) = library(dir.path());
 
     let preview = lib
         .preview_area(
-            imported.dataset_id,
+            dataset,
             &Area::Circle(Circle {
                 lon: -1.4,
                 lat: 53.4,
