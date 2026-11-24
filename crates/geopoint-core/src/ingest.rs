@@ -67,6 +67,7 @@ enum Pending {
     Address,
     StyleUrl,
     Coordinates,
+    Coord,
     Value,
     SimpleData,
     When,
@@ -82,6 +83,7 @@ impl Pending {
             "address" => Pending::Address,
             "styleUrl" => Pending::StyleUrl,
             "coordinates" => Pending::Coordinates,
+            "coord" => Pending::Coord,
             "value" => Pending::Value,
             "SimpleData" => Pending::SimpleData,
             "when" => Pending::When,
@@ -115,6 +117,10 @@ struct Capture {
     style_url: Option<String>,
     geom: Option<(String, String)>,
     coords: Vec<(String, String)>,
+    /// Finished `gx:Track` paths, one string per track.
+    tracks: Vec<String>,
+    /// Positions of the track currently open, if any.
+    track_open: Vec<String>,
     attrs: Vec<(String, String)>,
     time_begin: Option<String>,
     time_end: Option<String>,
@@ -132,6 +138,8 @@ impl Capture {
             style_url: None,
             geom: None,
             coords: Vec::new(),
+            tracks: Vec::new(),
+            track_open: Vec::new(),
             attrs: Vec::new(),
             time_begin: None,
             time_end: None,
@@ -359,6 +367,11 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     {
                         c.geom = Some((qname.clone(), local.clone()));
                     }
+                    if local == "Track" {
+                        // A new track starts a new path; MultiTrack must not be
+                        // fused into one line with phantom segments.
+                        c.track_open.clear();
+                    }
                     if local == "Data" {
                         data_key = e
                             .attributes()
@@ -543,6 +556,13 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                 }
                 if closed_local == "Data" {
                     data_key = None;
+                }
+                if closed_local == "Track" {
+                    if let Some(c) = cap.as_mut() {
+                        if !c.track_open.is_empty() {
+                            c.tracks.push(std::mem::take(&mut c.track_open).join(" "));
+                        }
+                    }
                 }
 
                 // Non-container children are kept verbatim, at their original
@@ -770,6 +790,13 @@ fn flush(
                 c.coords.push((ring_role.to_string(), value));
             }
         }
+        Pending::Coord => {
+            if let Some(c) = cap.as_mut() {
+                if let Some(point) = crate::tree::track_coord(&value) {
+                    c.track_open.push(point);
+                }
+            }
+        }
         Pending::Value => {
             if let (Some(c), Some(key)) = (cap.as_mut(), keys.0) {
                 c.attrs.push((key.clone(), value));
@@ -813,7 +840,12 @@ fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
         .filter(|(role, _)| role != "path")
         .map(|(_, t)| t.clone())
         .collect();
-    let all: Vec<String> = c.coords.iter().map(|(_, t)| t.clone()).collect();
+    let mut paths = c.tracks;
+    if !c.track_open.is_empty() {
+        paths.push(c.track_open.join(" "));
+    }
+    let mut all: Vec<String> = c.coords.iter().map(|(_, t)| t.clone()).collect();
+    all.extend(paths.iter().cloned());
     let bbox = bounds_of(&all);
 
     Feature {
@@ -826,6 +858,7 @@ fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
         geom_type: c.geom.map(|(q, _)| q),
         coords_text,
         rings,
+        paths,
         attributes: c.attrs,
         schema_url: c.schema_url,
         folder_path,

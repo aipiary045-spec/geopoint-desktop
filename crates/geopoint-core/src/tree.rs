@@ -201,6 +201,36 @@ impl Document {
         }
     }
 
+    /// `gx:Track` paths in a subtree. Track is not a KML geometry, so without
+    /// this a track placemark is indexed with no location and cannot be
+    /// selected, measured or drawn.
+    fn track_paths(&self, id: NodeId) -> Vec<String> {
+        let mut paths = Vec::new();
+        self.collect_track_paths(id, &mut paths);
+        paths
+    }
+
+    fn collect_track_paths(&self, id: NodeId, out: &mut Vec<String>) {
+        let n = &self.nodes[id];
+        if n.local == "Track" {
+            let mut positions: Vec<String> = Vec::new();
+            for c in &n.children {
+                if self.nodes[*c].local == "coord" {
+                    if let Some(p) = track_coord(&self.text(*c)) {
+                        positions.push(p);
+                    }
+                }
+            }
+            if !positions.is_empty() {
+                out.push(positions.join(" "));
+            }
+            return;
+        }
+        for c in &n.children {
+            self.collect_track_paths(*c, out);
+        }
+    }
+
     pub fn index(&self) -> Index {
         let mut idx = Index::default();
         let mut path: Vec<String> = Vec::new();
@@ -309,6 +339,8 @@ impl Document {
             }
         });
 
+        let paths = self.track_paths(id);
+
         let mut coord_texts = Vec::new();
         if let Some(g) = geom {
             self.collect_coordinate_texts(g, &mut coord_texts);
@@ -316,6 +348,9 @@ impl Document {
         if let Some(c) = &coords_text {
             coord_texts.push(c.clone());
         }
+        // A track's positions live in `gx:coord`, not `<coordinates>`, so they
+        // have to join the bounds inputs or the placemark has no location.
+        coord_texts.extend(paths.iter().cloned());
         let bbox = bounds_of(&coord_texts);
 
         let time_begin = self
@@ -341,6 +376,7 @@ impl Document {
             geom_type,
             coords_text,
             rings,
+            paths,
             attributes,
             schema_url,
             folder_path: path.to_vec(),
@@ -469,6 +505,16 @@ pub fn bounds_of(coordinate_texts: &[String]) -> Option<(f64, f64, f64, f64)> {
     b
 }
 
+/// One `gx:coord` value ("lon lat alt") as a KML coordinate pair.
+pub(crate) fn track_coord(text: &str) -> Option<String> {
+    let mut parts = text.split_whitespace();
+    let lon = parts.next()?;
+    let lat = parts.next()?;
+    lon.parse::<f64>().ok()?;
+    lat.parse::<f64>().ok()?;
+    Some(format!("{lon},{lat}"))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Folder {
     pub node: NodeId,
@@ -488,6 +534,8 @@ pub struct Feature {
     pub geom_type: Option<String>,
     pub coords_text: Option<String>,
     pub rings: Vec<String>,
+    /// `<gx:Track>` positions, one entry per track, as KML coordinate text.
+    pub paths: Vec<String>,
     pub attributes: Vec<(String, String)>,
     pub schema_url: Option<String>,
     pub folder_path: Vec<String>,

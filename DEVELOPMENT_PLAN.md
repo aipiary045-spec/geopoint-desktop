@@ -986,3 +986,28 @@ preview changed 16 → 18 (corner moved, no corner added); a plain click then pr
 also checked directly against crafted cases: bbox-only circle → 0, circle on a line → 3, circle inside
 the reservoir polygon → 1, empty area → 0, small polygon in the same gap → 0, polygon around
 Millbrook → 4. Not re-run: the Rust workspace (no Rust changed), the Tauri window, Windows, real KMZ.
+
+### 2026-11-24 (tracks) — `gx:Track` is geometry, not decoration
+
+A GPS track keeps its positions in `gx:coord` children, not `<coordinates>`, so the index had no
+location for it: the placemark was preserved verbatim and listed in the capability report, but it could
+not be selected, measured, drawn, or included in an area export. That was the one part of the
+"features come from your file" claim that did not hold.
+
+Both index paths now read `gx:coord` (streaming ingest and the node tree). Each `<gx:Track>` becomes one
+path part, so a `gx:MultiTrack` keeps its legs separate instead of gaining a phantom segment between
+them; bounds are computed from those positions; import measures the track length; the map draws it as a
+line; and area selection tests its segments, so an area that crosses the line between two track points
+selects it. The markup is untouched: export still emits the original `<gx:Track>` with its `<when>`
+times, and the re-import validation compares the same slices.
+
+Verified with `cargo test --workspace`: **128 tests pass** (was 120), including 6 new in
+`crates/geopoint-core/tests/track_features.rs` (bbox and length from a track, selection by a circle that
+crosses between points, exclusion when the area is elsewhere, drawn as a line, MultiTrack legs not fused
+— the fused case would be ~157 km instead of ~222 m, markup kept verbatim) and 2 new in
+`crates/geopoint-app/tests/tracks.rs` (preview reports 1 feature and the whole ~1.33 km length for a
+50 m circle, export validates and keeps `<gx:Track>`/`<when>`, nothing from outside the area). clippy
+`-D warnings` and `fmt --check` clean. Not verified: Windows, a real KMZ, Google Earth.
+
+Remaining gap: `<Model>` and image overlays still have no locatable geometry, so an area query cannot
+select them; they stay preserved in the original and reported.
