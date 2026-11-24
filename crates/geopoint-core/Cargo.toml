@@ -1,0 +1,18 @@
+[package]
+name = "geopoint-core"
+description = "GeoPoint core: lossless KMZ/KML ingest and subset export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quick-xml = "0.38"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+thiserror = "2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+memmap2 = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }

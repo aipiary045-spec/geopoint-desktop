@@ -1,0 +1,776 @@
+//! SQLite index for imported datasets.
+//!
+//! The archive stays the source of truth; everything here is derived and can be
+//! rebuilt from `originals/`. The R*Tree table gives bbox prefiltering for
+//! radius and polygon searches.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection};
+use thiserror::Error;
+
+use crate::tree::{Feature, Index};
+
+pub const SCHEMA_VERSION: i64 = 2;
+
+pub type DatasetId = i64;
+pub type FeatureId = i64;
+
+#[derive(Debug, Clone)]
+pub struct FolderRow {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: Option<String>,
+    pub path: String,
+    pub description: Option<String>,
+    pub raw_start_tag: Option<String>,
+    pub meta_xml: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportFeature {
+    pub id: FeatureId,
+    pub folder_id: Option<i64>,
+    pub name: Option<String>,
+    pub geom_type: Option<String>,
+    pub raw_xml: Option<String>,
+}
+
+fn map_export_feature(r: &rusqlite::Row<'_>) -> Result<ExportFeature, rusqlite::Error> {
+    Ok(ExportFeature {
+        id: r.get(0)?,
+        folder_id: r.get(1)?,
+        name: r.get(2)?,
+        geom_type: r.get(3)?,
+        raw_xml: r.get(4)?,
+    })
+}
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// One row of the feature table, as returned by spatial queries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeatureRow {
+    pub id: FeatureId,
+    pub name: Option<String>,
+    pub geom_type: Option<String>,
+    pub bbox: Option<(f64, f64, f64, f64)>,
+}
+
+pub struct Store {
+    conn: Connection,
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS dataset (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  archive_sha256 TEXT,
+  imported_at INTEGER NOT NULL,
+  feature_count INTEGER NOT NULL DEFAULT 0,
+  namespaces TEXT
+);
+CREATE TABLE IF NOT EXISTS folder (
+  id INTEGER PRIMARY KEY,
+  dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
+  parent_id INTEGER,
+  name TEXT,
+  path TEXT NOT NULL,
+  description TEXT,
+  raw_start_tag TEXT,
+  meta_xml TEXT
+);
+CREATE TABLE IF NOT EXISTS feature (
+  id INTEGER PRIMARY KEY,
+  dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
+  folder_id INTEGER,
+  source_id TEXT,
+  name TEXT,
+  description TEXT,
+  geom_type TEXT,
+  min_lon REAL, min_lat REAL, max_lon REAL, max_lat REAL,
+  centroid_lon REAL, centroid_lat REAL,
+  time_begin TEXT, time_end TEXT,
+  raw_xml TEXT
+);
+CREATE INDEX IF NOT EXISTS feature_dataset ON feature(dataset_id);
+CREATE TABLE IF NOT EXISTS geometry (
+  feature_id INTEGER NOT NULL REFERENCES feature(id) ON DELETE CASCADE,
+  part INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  coords TEXT NOT NULL,
+  PRIMARY KEY (feature_id, part, role)
+);
+CREATE TABLE IF NOT EXISTS attribute (
+  feature_id INTEGER NOT NULL REFERENCES feature(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  value TEXT,
+  PRIMARY KEY (feature_id, key)
+);
+CREATE TABLE IF NOT EXISTS style (
+  dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
+  source_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  raw_xml TEXT NOT NULL,
+  PRIMARY KEY (dataset_id, source_id)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS feature_bbox USING rtree(
+  id, min_lon, max_lon, min_lat, max_lat
+);
+"#;
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self, StoreError> {
+        // WAL is a no-op for in-memory databases; execute_batch tolerates that.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(Self { conn })
+    }
+
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    }
+
+    /// Import a parsed document. Returns the new dataset id.
+    pub fn import_dataset(
+        &mut self,
+        name: &str,
+        index: &Index,
+        archive_sha256: Option<&str>,
+    ) -> Result<DatasetId, StoreError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO dataset(name, archive_sha256, imported_at) VALUES(?1, ?2, ?3)",
+            params![name, archive_sha256, now],
+        )?;
+        let dataset_id = tx.last_insert_rowid();
+
+        // Folders first, so features can reference them.
+        let mut folder_ids: HashMap<String, i64> = HashMap::new();
+        for f in &index.folders {
+            let key = f.path.join("\u{1f}");
+            let parent_key = if f.path.len() > 1 {
+                f.path[..f.path.len() - 1].join("\u{1f}")
+            } else {
+                String::new()
+            };
+            let parent_id = folder_ids.get(&parent_key).copied();
+            tx.execute(
+                "INSERT INTO folder(dataset_id, parent_id, name, path) VALUES(?1, ?2, ?3, ?4)",
+                params![dataset_id, parent_id, f.name, f.path.join(" / ")],
+            )?;
+            folder_ids.insert(key, tx.last_insert_rowid());
+        }
+
+        for feature in &index.features {
+            let folder_id = if feature.folder_path.is_empty() {
+                None
+            } else {
+                folder_ids.get(&feature.folder_path.join("\u{1f}")).copied()
+            };
+            let (min_lon, min_lat, max_lon, max_lat) = match feature.bbox {
+                Some(b) => (Some(b.0), Some(b.1), Some(b.2), Some(b.3)),
+                None => (None, None, None, None),
+            };
+            let (cx, cy) = match feature.bbox {
+                Some((a, b, c, d)) => (Some((a + c) / 2.0), Some((b + d) / 2.0)),
+                None => (None, None),
+            };
+
+            tx.execute(
+                "INSERT INTO feature(dataset_id, folder_id, source_id, name, description, geom_type,
+                                     min_lon, min_lat, max_lon, max_lat, centroid_lon, centroid_lat,
+                                     time_begin, time_end)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                params![
+                    dataset_id,
+                    folder_id,
+                    feature.id.as_deref(),
+                    feature.name.as_deref(),
+                    feature.description.as_deref(),
+                    feature.geom_type.as_deref(),
+                    min_lon,
+                    min_lat,
+                    max_lon,
+                    max_lat,
+                    cx,
+                    cy,
+                    feature.time_begin.as_deref(),
+                    feature.time_end.as_deref(),
+                ],
+            )?;
+            let feature_id = tx.last_insert_rowid();
+
+            if let Some(c) = &feature.coords_text {
+                tx.execute(
+                    "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, 0, 'path', ?2)",
+                    params![feature_id, c],
+                )?;
+            }
+            for (i, ring) in feature.rings.iter().enumerate() {
+                let role = if i == 0 { "outer" } else { "inner" };
+                tx.execute(
+                    "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, ?3, ?4)",
+                    params![feature_id, i as i64, role, ring],
+                )?;
+            }
+            for (key, value) in &feature.attributes {
+                tx.execute(
+                    "INSERT OR REPLACE INTO attribute(feature_id, key, value) VALUES(?1, ?2, ?3)",
+                    params![feature_id, key, value],
+                )?;
+            }
+            if let (Some(minx), Some(miny), Some(maxx), Some(maxy)) =
+                (min_lon, min_lat, max_lon, max_lat)
+            {
+                tx.execute(
+                    "INSERT INTO feature_bbox(id, min_lon, max_lon, min_lat, max_lat)
+                     VALUES(?1, ?2, ?3, ?4, ?5)",
+                    params![feature_id, minx, maxx, miny, maxy],
+                )?;
+            }
+        }
+
+        tx.execute(
+            "UPDATE dataset SET feature_count = ?1 WHERE id = ?2",
+            params![index.features.len() as i64, dataset_id],
+        )?;
+        tx.commit()?;
+        Ok(dataset_id)
+    }
+
+    pub fn feature_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM feature WHERE dataset_id = ?1",
+            params![dataset_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Bbox prefilter: candidates whose bounds overlap the query rectangle.
+    /// Exact geometric refinement happens above this layer.
+    pub fn features_in_bbox(
+        &self,
+        dataset_id: DatasetId,
+        min_lon: f64,
+        min_lat: f64,
+        max_lon: f64,
+        max_lat: f64,
+        limit: usize,
+    ) -> Result<Vec<FeatureRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.name, f.geom_type, f.min_lon, f.min_lat, f.max_lon, f.max_lat
+             FROM feature_bbox b
+             JOIN feature f ON f.id = b.id
+             WHERE f.dataset_id = ?1
+               AND b.min_lon <= ?3 AND b.max_lon >= ?2
+               AND b.min_lat <= ?5 AND b.max_lat >= ?4
+             ORDER BY f.id
+             LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![dataset_id, min_lon, max_lon, min_lat, max_lat, limit as i64],
+            |r| {
+                let bbox = match (
+                    r.get::<_, Option<f64>>(3)?,
+                    r.get::<_, Option<f64>>(4)?,
+                    r.get::<_, Option<f64>>(5)?,
+                    r.get::<_, Option<f64>>(6)?,
+                ) {
+                    (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
+                    _ => None,
+                };
+                Ok(FeatureRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    geom_type: r.get(2)?,
+                    bbox,
+                })
+            },
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Create a dataset row ahead of a streaming import.
+    pub fn create_dataset(
+        &mut self,
+        name: &str,
+        archive_sha256: Option<&str>,
+    ) -> Result<DatasetId, StoreError> {
+        self.conn.execute(
+            "INSERT INTO dataset(name, archive_sha256, imported_at) VALUES(?1, ?2, ?3)",
+            params![name, archive_sha256, now_secs()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn begin_bulk(&mut self) -> Result<(), StoreError> {
+        self.conn.execute_batch("BEGIN")?;
+        Ok(())
+    }
+
+    pub fn commit_bulk(&mut self) -> Result<(), StoreError> {
+        self.conn.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
+    pub fn rollback_bulk(&mut self) -> Result<(), StoreError> {
+        self.conn.execute_batch("ROLLBACK")?;
+        Ok(())
+    }
+
+    pub fn insert_folder(
+        &mut self,
+        dataset_id: DatasetId,
+        parent_id: Option<i64>,
+        name: &str,
+        path: &str,
+        description: Option<&str>,
+        raw_start_tag: Option<&str>,
+    ) -> Result<i64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO folder(dataset_id, parent_id, name, path, description, raw_start_tag)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                dataset_id,
+                parent_id,
+                name,
+                path,
+                description,
+                raw_start_tag
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Fill in a folder's metadata once its subtree has been read.
+    pub fn update_folder_meta(
+        &mut self,
+        folder_id: i64,
+        name: &str,
+        description: &str,
+        path: &str,
+        meta_xml: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE folder SET name = ?1, description = ?2, path = ?3, meta_xml = ?4
+             WHERE id = ?5",
+            params![
+                name,
+                if description.is_empty() {
+                    None
+                } else {
+                    Some(description)
+                },
+                path,
+                meta_xml,
+                folder_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_namespaces(&mut self, dataset_id: DatasetId, ns: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE dataset SET namespaces = ?1 WHERE id = ?2",
+            params![if ns.is_empty() { None } else { Some(ns) }, dataset_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn dataset_name(&self, dataset_id: DatasetId) -> Result<String, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT name FROM dataset WHERE id = ?1",
+            params![dataset_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Namespace declarations observed in the source document, prefix → URI.
+    pub fn dataset_namespaces(
+        &self,
+        dataset_id: DatasetId,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let raw: Option<String> = self.conn.query_row(
+            "SELECT namespaces FROM dataset WHERE id = ?1",
+            params![dataset_id],
+            |r| r.get(0),
+        )?;
+        Ok(raw
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(p, u)| (p.to_string(), u.to_string()))
+            .collect())
+    }
+
+    pub fn folder_rows(&self, dataset_id: DatasetId) -> Result<Vec<FolderRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, parent_id, name, path, description, raw_start_tag, meta_xml FROM folder
+             WHERE dataset_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![dataset_id], |r| {
+            Ok(FolderRow {
+                id: r.get(0)?,
+                parent_id: r.get(1)?,
+                name: r.get(2)?,
+                path: r.get(3)?,
+                description: r.get(4)?,
+                raw_start_tag: r.get(5)?,
+                meta_xml: r.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn style_rows(&self, dataset_id: DatasetId) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT kind, raw_xml FROM style WHERE dataset_id = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map(params![dataset_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Features in document order, optionally restricted to a set of ids.
+    pub fn export_features(
+        &self,
+        dataset_id: DatasetId,
+        ids: Option<&[FeatureId]>,
+    ) -> Result<Vec<ExportFeature>, StoreError> {
+        let mut out = Vec::new();
+        let base =
+            "SELECT id, folder_id, name, geom_type, raw_xml FROM feature WHERE dataset_id = ?1";
+        match ids {
+            None => {
+                let mut stmt = self.conn.prepare(&format!("{base} ORDER BY id"))?;
+                let rows = stmt.query_map(params![dataset_id], map_export_feature)?;
+                for r in rows {
+                    out.push(r?);
+                }
+            }
+            Some(list) => {
+                let mut stmt = self
+                    .conn
+                    .prepare(&format!("{base} AND id = ?2 ORDER BY id"))?;
+                for id in list {
+                    let row = stmt.query_row(params![dataset_id, id], map_export_feature)?;
+                    out.push(row);
+                }
+                // Callers pass a selection in arbitrary order; export must keep
+                // document order, which the id sequence already encodes.
+                out.sort_by_key(|f| f.id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Insert one feature during a bulk import, including geometry, attributes,
+    /// the bbox index row and the original markup for lossless export.
+    pub fn insert_feature_row(
+        &mut self,
+        dataset_id: DatasetId,
+        folder_id: Option<i64>,
+        f: &Feature,
+        raw_xml: &str,
+    ) -> Result<i64, StoreError> {
+        let (min_lon, min_lat, max_lon, max_lat) = match f.bbox {
+            Some(b) => (Some(b.0), Some(b.1), Some(b.2), Some(b.3)),
+            None => (None, None, None, None),
+        };
+        let (cx, cy) = match f.bbox {
+            Some((a, b, c, d)) => (Some((a + c) / 2.0), Some((b + d) / 2.0)),
+            None => (None, None),
+        };
+
+        self.conn.execute(
+            "INSERT INTO feature(dataset_id, folder_id, source_id, name, description, geom_type,
+                                 min_lon, min_lat, max_lon, max_lat, centroid_lon, centroid_lat,
+                                 time_begin, time_end, raw_xml)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            params![
+                dataset_id,
+                folder_id,
+                f.id.as_deref(),
+                f.name.as_deref(),
+                f.description.as_deref(),
+                f.geom_type.as_deref(),
+                min_lon,
+                min_lat,
+                max_lon,
+                max_lat,
+                cx,
+                cy,
+                f.time_begin.as_deref(),
+                f.time_end.as_deref(),
+                raw_xml,
+            ],
+        )?;
+        let feature_id = self.conn.last_insert_rowid();
+
+        if let Some(c) = &f.coords_text {
+            self.conn.execute(
+                "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, 0, 'path', ?2)",
+                params![feature_id, c],
+            )?;
+        }
+        for (i, ring) in f.rings.iter().enumerate() {
+            let role = if i == 0 { "outer" } else { "inner" };
+            self.conn.execute(
+                "INSERT INTO geometry(feature_id, part, role, coords) VALUES(?1, ?2, ?3, ?4)",
+                params![feature_id, i as i64, role, ring],
+            )?;
+        }
+        for (key, value) in &f.attributes {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO attribute(feature_id, key, value) VALUES(?1, ?2, ?3)",
+                params![feature_id, key, value],
+            )?;
+        }
+        if let (Some(minx), Some(miny), Some(maxx), Some(maxy)) =
+            (min_lon, min_lat, max_lon, max_lat)
+        {
+            self.conn.execute(
+                "INSERT INTO feature_bbox(id, min_lon, max_lon, min_lat, max_lat)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![feature_id, minx, maxx, miny, maxy],
+            )?;
+        }
+
+        Ok(feature_id)
+    }
+
+    pub fn insert_style(
+        &mut self,
+        dataset_id: DatasetId,
+        source_id: &str,
+        kind: &str,
+        raw_xml: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO style(dataset_id, source_id, kind, raw_xml)
+             VALUES(?1, ?2, ?3, ?4)",
+            params![dataset_id, source_id, kind, raw_xml],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_feature_count(&mut self, dataset_id: DatasetId, n: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE dataset SET feature_count = ?1 WHERE id = ?2",
+            params![n, dataset_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn feature_raw_xml(&self, feature_id: FeatureId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT raw_xml FROM feature WHERE id = ?1",
+            params![feature_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn folder_path_for(&self, feature_id: FeatureId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT fo.path FROM feature f LEFT JOIN folder fo ON fo.id = f.folder_id
+             WHERE f.id = ?1",
+            params![feature_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn style_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM style WHERE dataset_id = ?1",
+            params![dataset_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Every feature in a dataset, including those without a bounding box
+    /// (for example `gx:Track` or placeholder placemarks).
+    pub fn features_all(
+        &self,
+        dataset_id: DatasetId,
+        limit: usize,
+    ) -> Result<Vec<FeatureRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, geom_type, min_lon, min_lat, max_lon, max_lat
+             FROM feature WHERE dataset_id = ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![dataset_id, limit as i64], |r| {
+            let bbox = match (
+                r.get::<_, Option<f64>>(3)?,
+                r.get::<_, Option<f64>>(4)?,
+                r.get::<_, Option<f64>>(5)?,
+                r.get::<_, Option<f64>>(6)?,
+            ) {
+                (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
+                _ => None,
+            };
+            Ok(FeatureRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                geom_type: r.get(2)?,
+                bbox,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn attributes(&self, feature_id: FeatureId) -> Result<Vec<(String, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM attribute WHERE feature_id = ?1 ORDER BY key")?;
+        let rows = stmt.query_map(params![feature_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::Document;
+
+    const KML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Test</name>
+    <Folder><name>North</name>
+      <Folder><name>Inner</name>
+        <Placemark id="a"><name>A</name>
+          <ExtendedData><Data name="owner"><value>Ann</value></Data></ExtendedData>
+          <Point><coordinates>-2.0,53.0,0</coordinates></Point></Placemark>
+      </Folder>
+      <Placemark id="b"><name>B</name>
+        <Point><coordinates>10.0,20.0,0</coordinates></Point></Placemark>
+    </Folder>
+    <Placemark id="c"><name>C</name>
+      <Polygon><outerBoundaryIs><LinearRing>
+        <coordinates>0,0 0,1 1,1 0,0</coordinates>
+      </LinearRing></outerBoundaryIs></Polygon></Placemark>
+  </Document>
+</kml>"#;
+
+    fn imported() -> (Store, DatasetId) {
+        let doc = Document::parse(KML).unwrap();
+        let idx = doc.index();
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store.import_dataset("test", &idx, Some("abc")).unwrap();
+        (store, id)
+    }
+
+    #[test]
+    fn imports_features_folders_and_attributes() {
+        let (store, id) = imported();
+        assert_eq!(store.feature_count(id).unwrap(), 3);
+
+        let all = store
+            .features_in_bbox(id, -180.0, -90.0, 180.0, 90.0, 100)
+            .unwrap();
+        assert_eq!(all.len(), 3);
+
+        let a = all.iter().find(|f| f.name.as_deref() == Some("A")).unwrap();
+        let attrs = store.attributes(a.id).unwrap();
+        assert_eq!(attrs, vec![("owner".to_string(), "Ann".to_string())]);
+    }
+
+    #[test]
+    fn rtree_filters_by_bounding_box() {
+        let (store, id) = imported();
+        let hits = store
+            .features_in_bbox(id, -3.0, 52.0, -1.0, 54.0, 100)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name.as_deref(), Some("A"));
+
+        let near_b = store
+            .features_in_bbox(id, 9.0, 19.0, 11.0, 21.0, 100)
+            .unwrap();
+        assert_eq!(near_b.len(), 1);
+        assert_eq!(near_b[0].name.as_deref(), Some("B"));
+
+        let origin = store
+            .features_in_bbox(id, -0.5, -0.5, 0.5, 0.5, 100)
+            .unwrap();
+        assert!(origin.iter().any(|f| f.name.as_deref() == Some("C")));
+        assert!(!origin.iter().any(|f| f.name.as_deref() == Some("A")));
+    }
+
+    #[test]
+    fn limit_is_respected() {
+        let (store, id) = imported();
+        let hits = store
+            .features_in_bbox(id, -180.0, -90.0, 180.0, 90.0, 2)
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn schema_version_is_recorded() {
+        let (store, _) = imported();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn folder_hierarchy_is_joined_correctly() {
+        let (store, id) = imported();
+        let path: String = store
+            .conn
+            .query_row(
+                "SELECT path FROM folder WHERE dataset_id = ?1 AND name = 'Inner'",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(path, "North / Inner");
+
+        let linked: i64 = store
+            .conn
+            .query_row(
+                "SELECT count(*) FROM feature WHERE dataset_id = ?1 AND folder_id IS NOT NULL",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked, 2);
+    }
+}

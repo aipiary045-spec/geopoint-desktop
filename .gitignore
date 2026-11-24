@@ -1,0 +1,12 @@
+# Rust
+/target
+**/*.rs.bk
+
+# Node (front end, added in Phase 1)
+node_modules/
+dist/
+
+# Local app data / fixtures
+/fixtures/generated/
+*.part
+*.kmz.tmp

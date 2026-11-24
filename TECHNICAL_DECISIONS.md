@@ -1,0 +1,621 @@
+# GeoPoint — Technical Decisions
+
+ADR-style record. Each entry states context, the decision, the consequences (including what gets
+worse), and the alternatives that were rejected and why. Status values: **Accepted**, **Proposed**,
+**Deferred**, **Rejected**.
+
+Date of record: 2026-11-24 (Phase 0).
+
+---
+
+## Summary table
+
+| ID | Decision | Status |
+|---|---|---|
+| ADR-001 | Tauri 2 + Rust backend, React/TypeScript front end | Accepted |
+| ADR-002 | GDAL is **not** in the v1 core; a purpose-built streaming KML parser is the authority | Accepted |
+| ADR-003 | Original archives stored immutably, content-addressed by SHA-256 | Accepted |
+| ADR-004 | Lossless element tree with raw XML slices + fidelity reporting | Accepted |
+| ADR-005 | Plain SQLite (rusqlite, bundled) with R\*Tree; not GeoPackage, for the internal store | Accepted |
+| ADR-006 | Two-stage spatial search: R\*Tree bbox prefilter → exact geodesic/planar refinement | Accepted |
+| ADR-007 | No C PROJ in v1; pure-Rust geodesic math; proj4rs only if a CRS need appears | Accepted |
+| ADR-008 | Return the entire original geometry by default; clipping is opt-in and separate | Accepted |
+| ADR-009 | Local LAEA/AEQD projection for planar predicates and clipping | Accepted |
+| ADR-010 | Ship no basemap imagery; switchable source registry + Rust tile proxy | Accepted |
+| ADR-011 | Nominatim-compliant geocoding: single-shot, rate-limited, cached, no autocomplete | Accepted |
+| ADR-012 | In-process worker threads for import/export, with a worker-process escape hatch | Accepted (revisit after Phase 2) |
+| ADR-013 | Export writers: own CSV/KMZ, `rust_xlsxwriter`, `printpdf`; every export reports its limits | Proposed (KMZ writer in Phase 4B; tabular/PDF in Phase 6) |
+| ADR-014 | Optional GDAL as a sidecar executable, not a linked library | Deferred |
+| ADR-015 | No telemetry, no accounts, no cloud, no auto-update phone-home | Accepted |
+| ADR-016 | NSIS `currentUser` installer, WebView2 bootstrapper, no VC++ redistributable requirement | Accepted |
+| ADR-017 | MPL-licensed or GPL-licensed components excluded from the shipped binary | Accepted |
+| ADR-018 | Subset KMZ export is a primary output, assembled from the node tree via a pruned projection | Accepted |
+| ADR-019 | Path-preserving resource layout + namespace closure; splice bytes, never re-serialise | Accepted |
+| ADR-020 | Standalone policy: drop `NetworkLink`, retain-and-flag external/`file://` references, report everything | Accepted |
+| ADR-021 | Clipping is an opt-in export mode with its own precision and tagging rules; stored data never changes | Accepted |
+| ADR-022 | Validate every export by re-importing it through the real pipeline and structurally diffing | Accepted |
+
+---
+
+## ADR-001 — Tauri 2 + Rust, React + TypeScript
+
+**Context.** A Windows-only desktop GIS app with a rich map UI and heavy background file processing,
+built by one developer, distributed as a free installer.
+
+**Decision.** Tauri 2.12.x (verified current stable, 18 Nov 2026; MSRV 1.90) with Rust for all file,
+database, geometry and export work, and a React 18 + TypeScript + Vite front end rendered in WebView2.
+MapLibre GL JS for mapping.
+
+**Why not Electron.** Electron ships a full Chromium (~120 MB+ per app) and pushes heavy data work
+into Node, while our heavy work is file parsing and geometry — Rust's strength and the reason the
+500 MB requirement is tractable at all in bounded memory. Tauri uses the WebView2 runtime already
+present on every supported Windows version, giving a ~10 MB installer instead of ~150 MB.
+
+**Why not a native C++/Qt or C#/WPF GIS app.** Both are legitimate, but the requirement list (MapLibre
+vector map, fast iteration on a seven-screen UI) is a better fit for web UI, and Rust gives us
+deterministic performance and memory safety for an untrusted-file parser — the highest-risk code in
+the project.
+
+**Consequences.**
+
+* Installer is small; no bundled browser; no per-app Chromium patching burden.
+* We inherit WebView2 behaviour, and its version varies by machine. The app must not depend on
+  cutting-edge browser features; Phase 1 verifies against WebView2 stable on Win10 and Win11.
+* Windows 7 support is irrelevant (Tauri dropped it in 2.12; we target Win10 1809+ and Win11).
+* Rust build times and a Windows MSVC toolchain are a developer-environment requirement — see R4.
+
+**Alternatives rejected.** Electron (size, data-heavy work in Node); Qt/C++ (slower UI iteration);
+Avalonia/C# (weaker MapLibre integration, less compelling for the parser work); a local web app +
+browser (no credible file system access, no installer story, no untrusted-file isolation).
+
+---
+
+## ADR-002 — GDAL is not in the v1 core; a purpose-built parser is the authority
+
+**Context.** The brief proposes GDAL/OGR for KMZ/KML processing, and separately states the most
+important requirement: *preserve all KMZ data, including folder nesting, ExtendedData/SchemaData,
+styles, icons, images, timestamps, ids and other supported elements; do not assume one parser
+preserves everything.*
+
+**Evidence gathered in Phase 0.**
+
+* GDAL's **KML driver documentation** states: "There are limitations, for example: the nested nature
+  of folders in a source KML file is lost; folder `<description>` tags will not carry through to
+  output." It also ends with: "Also note this driver is **not** KMZ-aware."
+* GDAL's **libkml driver** does read `.kmz` (and directories), but: "nesting of feature sets more than
+  one deep will be flattened to support ogr's internal format", and it maps KML into the Simple
+  Features model, so "not all features of KML are able to be represented".
+* Both drivers reduce the document to OGR layers and features. Anything outside that model —
+  `<StyleMap>` specifics, `gx:Track`, `<Region>`, overlays, `<Model>`, unknown vendor elements — is at
+  best partially mapped, at worst dropped.
+
+**Decision.** GDAL is **not** a dependency of the v1 application. The authority for KML/KMZ is a
+streaming parser we own: `zip` for the archive, `quick-xml` for the document, a lossless element tree,
+and explicit models for the elements we index. GDAL remains the obvious choice for *other* formats
+later, and is designed in as an optional sidecar (ADR-014).
+
+**Consequences — what we gain.**
+
+* Preservation becomes a property we can test: a fixture with 12-level folder nesting, `gx:Track`,
+  `SchemaData`, inline `StyleMap` and unknown namespaced elements must round-trip byte-comparably.
+  No third-party driver behaviour can regress that.
+* No GDAL DLLs, `GDAL_DATA`, `proj.db`, plugin path or PATH edits in the installer. This removes the
+  single largest packaging risk on Windows.
+* Installer stays ~10 MB instead of 150–300 MB.
+* We control cancellation, progress, memory ceilings and error isolation per element — essential for
+  untrusted 500 MB input. A C library gives us a call and a hope.
+
+**Consequences — what we lose, and how we pay for it.**
+
+* We must implement KML parsing ourselves, including its quirks: CDATA descriptions, entity escaping,
+  `lon,lat,alt` ordering, `gx:` extensions, multiple `.kml` entries in one archive, encoding variants.
+  Cost: real, bounded, and testable — Phase 2.
+* We get no free support for Shapefile/GeoJSON/GPKG/DXF. **v1 imports KMZ and KML only**, and the UI
+  says so. ADR-014 records how to add more without repeating this analysis.
+* No free CRS machinery — irrelevant for KML (EPSG:4326 only), see ADR-007.
+
+**Alternatives rejected.**
+
+* *GDAL KML driver as the primary path.* Directly contradicts the primary requirement (loses nesting,
+  not KMZ-aware). Only viable as a fallback, which adds a failure mode without adding value.
+* *libkml via GDAL.* Reads KMZ but flattens deep nesting and requires a C++ libkml build on Windows —
+  all the packaging pain, minus the fidelity.
+* *`georust/kml` crate.* Convenient for small files, but it materialises the whole document into
+  owned Rust structures: no lossless unknown-element retention, no raw slices, no streaming for large
+  input. Useful as a test oracle for our parser, not as its replacement.
+* *`geopackage`/`shapefile` crates for output.* Fine later; not a KML reader.
+
+---
+
+## ADR-003 — Immutable, content-addressed original archives
+
+**Context.** The original KMZ is the source of truth and must remain unchanged and permanently
+available.
+
+**Decision.** Copy each import into `originals/<sha256>.kmz`, verify the hash, set read-only, and
+never write to it again. Record source path, size, mtime and hash. Re-verify on demand from Settings.
+
+**Consequences.** Deduplication for free; re-indexing after parser improvements without re-import;
+guaranteed recovery from any parser bug; a clear answer to "where is my original file?". Costs disk
+space equal to the inputs (a 500 MB import keeps 500 MB forever) and requires the store to be on a
+volume with room; the UI reports per-dataset footprint and total. Backups default to referencing
+archives rather than copying them, with the choice stated in the UI.
+
+**Alternatives rejected.** Referencing the user's file in place (they may move, edit or delete it; a
+sync client may mutate it under us). Storing only the parsed result (unrecoverable if parsing is
+wrong). Storing the archive inside SQLite (bloats the DB, slows backups, gains nothing over a file
+with a hash for a name).
+
+---
+
+## ADR-004 — Lossless element tree with raw XML slices and fidelity reporting
+
+**Context.** "Do not assume one parser preserves everything… Never silently discard geographic
+information." A normalised feature table cannot represent unknown elements.
+
+**Decision.** Every element becomes a `node` row (qualified name, namespace, attributes, text, depth,
+ordinal, parent, byte offset/length in the decoded document). Elements we do not model are stored with
+`decoded = 0` and surfaced in an "Unindexed content" report. `<coordinates>` text is stored as a single
+payload BLOB, not per-point rows. Exports reproduce original markup from the offsets rather than
+re-serialising from our model.
+
+**Consequences.** This is the mechanism that makes the headline promise true: anything we cannot
+understand is still retained and re-exportable. Costs: a larger database (mitigated by blob payloads
+and optional compression), a more careful parser, and the discipline that new features must degrade to
+"unmodelled but retained" rather than "ignored". Tests enforce that an unknown element never
+disappears between import and export.
+
+**Alternatives rejected.** Normalised-only storage (loses unknown elements, cannot round-trip).
+Storing the decompressed KML as one blob and re-parsing on demand (no index, no query, repeated cost).
+"Best effort" mapping with a warning (that is precisely the silent-loss behaviour the brief forbids).
+
+---
+
+## ADR-005 — Plain SQLite with R\*Tree for the internal store; not GeoPackage
+
+**Context.** The brief proposes "SQLite/GeoPackage". A local database is needed for features,
+attributes, geometry, spatial search, saved selections and job state.
+
+**Decision.** One `library.db` SQLite file, `rusqlite` with the `bundled` feature (compiles the SQLite
+amalgamation, so no external DLL), WAL mode, an `rtree` virtual table for feature bounding boxes, and
+geometry stored as WKB. GeoPackage is reconsidered only as an *export* format.
+
+**Verified fact.** `libsqlite3-sys`'s build script defines `-DSQLITE_ENABLE_RTREE` (line 180 of
+`build.rs`, alongside FTS5, JSON1, STAT4) for the bundled build, so the spatial index is available in
+our build without shipping an extension.
+
+**Consequences.** Full freedom in the schema (the node tree and raw slices have no OGC representation),
+one file to back up, no C extension to load — `mod_spatialite` and its GEOS/PROJ DLL chain are exactly
+the Windows packaging problem we are avoiding. Costs: we implement spatial predicates ourselves on top
+of `geo` (ADR-006/009) instead of using Spatial SQL; there is no `.gpkg` file to hand to another GIS
+tool until we add an exporter. Bundled SQLite needs a C compiler at build time — already required by
+Tauri on Windows.
+
+**Alternatives rejected.** GeoPackage as the internal store (rigid feature-table model; the pure-Rust
+`geopackage` crate is self-described as a research preview not for critical data; and `gpkg_rtree_index`
+triggers need `ST_*` functions we would have to supply anyway). DuckDB (no R\*Tree, heavier
+dependency). LMDB/sled (no SQL, no spatial index, more code). PostGIS/anything server-based (violates
+local-only, no-services).
+
+---
+
+## ADR-006 — Two-stage spatial search
+
+**Context.** Radius and polygon searches must be accurate *and* fast over hundreds of thousands of
+features.
+
+**Decision.** Stage 1: R\*Tree range query on feature bounding boxes, with a radius-derived bbox that
+includes a safety margin and antimeridian handling. Stage 2: exact refinement — geodesic point-to-
+segment distance for radius searches, planar segment-intersection with a scale margin for polygon
+searches, plus centre-in-polygon containment.
+
+**Consequences.** Correctness is decoupled from the index: the R\*Tree only ever produces candidates,
+so a false positive costs time and never changes the answer. p95 latency target ≤150 ms on a prepared
+index. Requires storing reliable bboxes at import (computed from WKB, never trusted from the file) and
+a linear scan fallback for degenerate cases (all-point features with null bboxes).
+
+**Alternatives rejected.** Bbox-only matching (wrong at every boundary). Pure linear scan (fails the
+500 MB requirement). A server-side spatial database (out of scope).
+
+---
+
+## ADR-007 — No C PROJ in v1; pure-Rust geodesic math
+
+**Context.** The brief proposes PROJ for geographic calculations, and Phase 0 must assess Windows
+packaging. PROJ on Windows means either linking libproj (vcpkg source build of GDAL+PROJ, long builds,
+large redistributables) or the `proj` crate's `bundled_proj` (compiles libproj from source at build
+time) — plus `proj.db` and grid files at runtime.
+
+**Decision.** v1 uses no C PROJ. KML is EPSG:4326 by specification, so no reprojection is needed for
+import, mapping, search or export. Geodesic distance, length and area use the `geo` crate's Karney
+implementations (`Geodesic`, `GeodesicArea`, `GeodesicLength`) on WGS84. Planar work happens in a
+locally defined equal-area/equidistant projection that we compute ourselves (ADR-009). If a real CRS
+need appears (importing projected data, EPSG-code transforms), the first answer is `proj4rs`
+(pure Rust, MIT/Apache-2.0, 2D, verified accuracy target ~1e-6 m against PROJ 9.x), and only then the
+`proj` crate with `bundled_proj` as a last resort.
+
+**Consequences.** No PROJ DLLs, no `proj.db`, no datum grids in the installer — a large risk class
+removed. Distances and areas are ellipsoidal and defensible. Costs: no support for arbitrary EPSG
+identifiers or 3D datum shifts in v1 (not needed for KML); if we later import `gx:Track` with
+orthometric heights requiring geoid models, that becomes a new decision with new dependencies.
+
+**Alternatives rejected.** `proj`/`proj-sys` linked in v1 (packaging weight, no requirement).
+`bundled_proj` (build-time source compile of a C library on MSVC; slow, fragile, unnecessary).
+`proj4rs` immediately (good crate, but we do not yet have a CRS requirement to justify it).
+
+---
+
+## ADR-008 — Entire original geometry by default; clipping opt-in
+
+**Context.** Explicit requirement: "If a polygon partially intersects the selected radius, return its
+entire original geometry by default, not just the clipped portion. Also calculate the portion of a
+feature that lies inside the selected boundary when requested."
+
+**Decision.** The search result is always the original feature with its full geometry, plus a
+classification (`inside` / `crosses` / `touches`) and its distance. A separate, explicit toggle
+computes `portion_inside` geometry, area and length, written to a transient result set and labelled as
+clipped in the UI, the data grid and the export report.
+
+**Consequences.** Matches the stated requirement and the practical need (you usually want the whole
+parcel, not a sliver). Means two geometry representations can coexist in an export; every artifact
+states which one it contains, and clipped exports are never the default. Costs: clipping work is done
+only on demand, so the UI must make the toggle discoverable rather than implicit.
+
+**Alternatives rejected.** Clipping by default (destroys context, contradicts the brief). No clipping
+at all (the brief asks for the measurement).
+
+---
+
+## ADR-009 — Local projection for planar predicates and clipping
+
+**Context.** `geo`'s boolean operations and most predicates are planar; lon/lat degrees are not a
+metric space, and naive degree-based area is wrong everywhere except the equator.
+
+**Decision.** For each selection, define a local projection centred on the selection centroid —
+**Lambert Azimuthal Equal-Area** for area/clipping, **Azimuthal Equidistant** for distance-sensitive
+predicates — transform boundary and candidates, do the planar work, inverse-transform, then compute
+final area/length with the geodesic algorithms. Report an explicit accuracy caveat beyond ~500 km of
+extent. Handle the antimeridian by shifting longitudes into a continuous frame before projecting.
+
+**Consequences.** Area numbers are ellipsoidal and stable; clipping is topologically sound. Approach
+is transparent and testable against known shapes (a 1°×1° square at 45° latitude has a known geodesic
+area). Costs: a transform layer to implement and test, and a documented accuracy boundary rather than
+a claim of global exactness.
+
+**Alternatives rejected.** Planar degrees (silently wrong). Web Mercator (catastrophically wrong for
+area away from the equator; the classic "Greenland is not Africa" error). Full PROJ pipelines (ADR-007).
+
+---
+
+## ADR-010 — No shipped basemap imagery; switchable source registry + Rust tile proxy
+
+**Context.** The brief asks for street and "optional satellite" views, with no paid services.
+
+**Verified facts.** Esri World Imagery requires an ArcGIS licence, is not for commercial use and is not
+intended for offline export (Esri documentation and staff answers). OSM's Tile Usage Policy prohibits
+bulk/offline pre-fetching, requires a unique identifying User-Agent, and offers no SLA. EOxCloudless
+Sentinel-2 mosaics are CC-BY-NC-SA for recent years. Sentinel-2 itself is open under Copernicus terms.
+
+**Decision.** GeoPoint ships **no** tile archive and **no** third-party imagery keys. The default street
+basemap is OSM raster tiles fetched through a Rust protocol handler (`geopoint://tile`) that sets the
+required User-Agent, caches to disk under the app data directory, and never pre-fetches. Satellite is a
+user-configured tile URL (their own provider) or a local MBTiles/PMTiles file. Attribution is rendered
+in the map corner and cannot be hidden.
+
+**Consequences.** GeoPoint stays free and legally clean; offline use is fully supported through local
+tiles rather than by abusing a donated service. Costs: "satellite view" is not point-and-click out of
+the box — the user supplies a source, and Settings explains how with a clear notice about each
+provider's terms. Routing tiles through Rust is slightly more code than a bare XYZ URL, but it is the
+only way to satisfy the User-Agent requirement from a WebView, and it keeps tokens out of the front end.
+
+**Alternatives rejected.** Hard-coding Esri World Imagery (unlicensed). Hard-coding Google tiles
+(explicitly not permitted). Bundling OSM tiles for offline use (prohibited by the tile policy).
+Shipping EOxCloudless as the default (non-commercial licence would not travel with the app).
+
+---
+
+## ADR-011 — Nominatim-compliant geocoding
+
+**Context.** "Search an address using a free geocoding option", with no paid services.
+
+**Verified facts.** Nominatim's policy: absolute maximum 1 request/s, identifying User-Agent or
+Referer, results must be cached, autocomplete is strictly forbidden, bulk/systematic queries forbidden,
+data is ODbL (attribution + share-alike for derived databases).
+
+**Decision.** One Nominatim request per explicit user action ("Search address" button / Enter), never
+on keystroke; a client-side rate limiter enforcing ≥1 s spacing plus a persistent request log; results
+cached in SQLite keyed by normalised query; OSM/ODbL attribution displayed with the results; provider
+URL configurable (self-hosted or Photon) and failing gracefully to "enter coordinates manually".
+
+**Consequences.** Compliant by construction, and it degrades to coordinate entry rather than breaking
+area selection. Costs: no search-as-you-type (which the app must therefore not advertise), and results
+are best-effort. Bulk address geocoding of an imported file is explicitly out of scope for the same
+policy reason.
+
+**Alternatives rejected.** Autocomplete against Nominatim (forbidden; would get the app blocked).
+Shipping an offline geocoder (world dataset is tens of GB; Photon needs ~95 GB for a planet dump, and
+Java). Paid geocoders (out of scope).
+
+---
+
+## ADR-012 — In-process worker threads, with a worker-process escape hatch
+
+**Context.** Imports must not block the UI, must report progress and must be cancellable; a crash in
+the parser must not destroy the session.
+
+**Decision.** Jobs run on dedicated OS threads inside the app process, coordinated by a job registry
+with cancellation tokens and throttled progress events. Exactly one SQLite writer thread. Module
+boundaries (`ingest`, `export`) are kept free of Tauri types so they can move into a separate
+`geopoint-worker.exe` later without a rewrite. This is revisited after Phase 2 stress tests.
+
+**Consequences.** Simplest thing that meets the requirement today: one process, one log, trivial IPC,
+no extra binary to sign or ship. A panic in a worker is caught and surfaced as a failed job. Costs: a
+hard OOM or abort in native code would take the UI with it; if stress tests show that, the escape hatch
+is a packaging change.
+
+**Alternatives rejected.** Moving everything to a sidecar process now (adds IPC design, packaging and
+lifecycle work before there is evidence it is needed). Running imports in the async runtime (long
+CPU-bound work must not occupy async workers; blocking pool would still share the process).
+
+---
+
+## ADR-013 — Export writers
+
+**Context.** XLSX, CSV, KMZ, PDF, preserving attributes, geometry and organisational information.
+
+**Decision (proposed; confirmed at Phase 6).** Own streamed CSV writer; own KMZ writer that rebuilds
+`doc.kml` from raw slices and copies original resources; `rust_xlsxwriter` (verified MIT/Apache-2.0)
+for XLSX with typed cells, frozen headers and autofilter; `printpdf` (verified MIT) for the PDF report.
+Every export writes a sidecar fidelity report listing what the format could not represent.
+
+**Consequences.** All four formats are pure Rust, cross-platform, permissively licensed, and no
+external process (no LibreOffice, no headless Chromium, no wkhtmltopdf) is required — which also keeps
+the installer small and the builds reproducible. Costs: PDF layout is code, not HTML, so report design
+is more manual; `printpdf`'s table/page-break support must be validated early in Phase 6 with a
+throwaway spike before committing. If the spike fails, the fallback is rendering report HTML in the
+WebView and printing to PDF from WebView2, keeping the dependency count unchanged.
+
+**Alternatives rejected.** `calamine` (that is a *reader*). Excel via COM automation (requires Excel
+installed). PDF via headless Chromium (150 MB+ dependency). A GeoPackage/SHP exporter in v1 (out of
+scope; see ADR-014 for the format story).
+
+---
+
+## ADR-014 — Optional GDAL as a sidecar executable (deferred)
+
+**Context.** ADR-002 removes GDAL from the core, which also removes free support for Shapefile,
+GeoJSON, GPKG, DXF and raster formats.
+
+**Decision.** If broader format support becomes necessary, add **`ogr2ogr.exe` as a Tauri sidecar**:
+an optional, explicitly downloaded component that converts a foreign format to KML/GeoJSON in the app
+data directory, after which the normal import pipeline takes over. Never link GDAL into the main
+binary.
+
+**Consequences.** The core app keeps its zero-native-dependency property, its small installer and its
+preservation guarantees; users who need Shapefile import opt into a component whose ~200 MB, PROJ data
+and DLL set are contained and versioned as a unit. Costs: an optional download (or bundled variant),
+a process boundary to supervise, and a conversion step that is lossy in ways we must report — exactly
+the kind of thing to do after v1 is trusted, not before.
+
+**Why phase 0 rejects the linked-library plan (`gdal` crate + vcpkg/`GDAL_HOME`).** Verified
+requirements: the `gdal` crate links a compatible libgdal with headers and shared libraries; on Windows
+that means vcpkg (`x64-windows-static-md`, a long source build of GDAL plus PROJ and their
+dependencies) or hand-built GISInternals/OSGeo4W binaries with `GDAL_HOME`, `GDAL_DATA`,
+`GDAL_DRIVER_PATH` and PATH implications. Every one of those becomes a support surface in an installer
+whose primary requirement is data integrity, while the specific KML reading it would provide is
+documented as lossy. Paying that cost to get *worse* KML fidelity is not defensible.
+
+---
+
+## ADR-015 — No telemetry, no accounts, no cloud
+
+**Context.** Personal tool, local data, no paid services.
+
+**Decision.** No analytics, no crash reporting upload, no update check that transmits library contents,
+no accounts, no sync. Network is used only for (a) user-initiated basemap tiles after consent and
+(b) user-initiated geocoding. Both are allow-listed in Rust; the WebView cannot reach the internet.
+
+**Consequences.** Privacy is structural rather than a policy statement, and the app works fully
+offline with local tiles. Costs: no remote diagnostics, so logging and the integrity/import reports
+must be good enough for the user to self-diagnose — which they need to be anyway.
+
+---
+
+## ADR-016 — Installer and runtime packaging
+
+**Context.** Deliver a Windows EXE installer for Win10/Win11, free to build.
+
+**Verified facts.** Tauri produces MSI (WiX, Windows-only build) or NSIS `-setup.exe` (cross-buildable);
+WebView2 install modes range from `downloadBootstrapper` (0 MB, needs internet) through
+`embedBootstrapper` (~1.8 MB, needs internet only if the runtime is missing) and `offlineInstaller`
+(~127 MB) to `fixedVersion` (~180 MB); WebView2 ships with Win10 1803+ and Win11; `bundleVCRuntime`
+copies the VC++ runtime DLLs if needed.
+
+**Decision.** NSIS `-setup.exe`, `installMode: currentUser` (installs under `%LOCALAPPDATA%`, no admin
+prompt), `webviewInstallMode: embedBootstrapper`, `bundleVCRuntime: true` as a safety net, data outside
+the install directory, unsigned for personal use.
+
+**Consequences.** Small downloadable installer, no admin rights, no runtime prerequisites in practice,
+and user data survives upgrades. Costs: an unsigned app triggers SmartScreen on first run, and Windows
+11 Smart App Control can block it outright; signing would require a paid OV certificate, so this is
+documented rather than solved. A fully offline installer is available as an option but not the default,
+because of its size.
+
+**Alternatives rejected.** MSI as the primary artefact (Windows-only build, VBSCRIPT optional-feature
+requirement; kept as a secondary CI artefact). `perMachine` install (needs admin for no benefit on a
+personal machine). `skip` for WebView2 (fails on machines lacking the runtime). Bundling a fixed
+WebView2 version (~180 MB, adds a patching obligation we would then own).
+
+---
+
+## ADR-017 — Licence posture
+
+**Context.** "Use free, actively maintained libraries and verify their licenses."
+
+**Verified in Phase 0.** GDAL: MIT (project docs) — relevant only to the deferred sidecar.
+`rust_xlsxwriter`: Apache-2.0/MIT. `printpdf`: MIT. `proj4rs`: MIT/Apache-2.0. SQLite: public domain.
+Tauri: MIT/Apache-2.0 (project metadata). Everything else in the stack (React, MapLibre GL JS,
+`quick-xml`, `zip`, `geo`, `rusqlite`) must be confirmed mechanically rather than from memory.
+
+**Decision.** Only MIT/Apache-2.0/BSD/public-domain components ship in the binary. `cargo-deny`
+(`licenses` + `bans` + `advisories`) and a front-end licence scan run in CI from Phase 1, and a
+generated `THIRD_PARTY_NOTICES.md` is produced as a build artefact. No Copyleft (GPL/AGPL) and no
+MPL-2.0 code linked into the shipped executable; MPL components would need a source-availability plan
+and are simply avoided.
+
+**Consequences.** Redistribution stays unencumbered. Costs: occasional crate substitution, and CI
+work in Phase 1 to make the check real instead of a document claim. This ADR is the honest answer to
+"verify the licences": the verification is automated, and its first run is a Phase 1 deliverable.
+
+---
+
+## ADR-018 — Subset KMZ export is a primary output, built from the node tree
+
+**Context.** The brief now states that creating a new KMZ from a geographic search is one of the
+application's primary purposes, and that the result must preserve complete original geometry, names,
+descriptions, `ExtendedData`, styles, folders, nested folders and resources, and open correctly in
+Google Earth. The first draft of the plan treated KMZ export as one format among four in Phase 6.
+
+**Decision.** The KMZ writer is a first-class component, scheduled in **Phase 4B** (immediately after
+search produces a result set) rather than Phase 6, and it is built from the lossless node tree and raw
+slices (ADR-004), never from the normalised `feature`/`geometry` tables. Assembly is a **pruned
+projection**: ancestors of selected features are retained, non-container children of retained folders
+are kept, sibling order is preserved, and each element is emitted from its original byte slice.
+
+**Consequences.** The output is recognisably the same document the user imported, so it satisfies the
+preservation requirement that the whole project is built around. Costs: the writer needs the node
+tree's byte offsets to be exact (a Phase 2 invariant), it is more complex than serialising a feature
+table, and it moves real work earlier in the schedule. That is the correct trade — the feature the
+user cares most about should not be the last thing built.
+
+**Alternatives rejected.** Serialise from normalised tables (loses unknown elements, attribute order,
+CDATA, precision — reintroduces the exact loss the app exists to prevent). Use GDAL/OGR to write KML
+(ADR-002: documented lossy flattening, plus all the packaging cost). Shell out to an external tool
+(non-deterministic output, extra dependency, no control over fidelity reporting).
+
+---
+
+## ADR-019 — Path-preserving resources and namespace closure
+
+**Context.** Verified from Google's KMZ documentation: relative references inside a KMZ resolve
+**against `doc.kml`**, Google Earth 6.0+ enforces this strictly, and the rule also applies to links
+inside `<description>` balloon HTML. Raw slices may reference namespace prefixes declared on ancestors
+that a pruned export does not retain.
+
+**Decision.** Two rules. (1) **Preserve each resource's original archive-relative path** (`files/x.png`
+stays `files/x.png`) so no href rewriting is needed in the common case — including relative links
+buried in description CDATA that cannot be safely re-serialised. Only unsafe paths (absolute, `..`,
+Windows-illegal, case-colliding) are relocated, with the href rewritten and the change reported. (2)
+Before writing, compute the in-scope namespace bindings of every retained slice and emit the missing
+declarations on the output root.
+
+**Consequences.** Exports keep working when moved to another machine, balloons keep their images, and
+the writer avoids the two classic failure modes of naive subsetting (broken relative paths, unbound
+prefixes). Costs: resource paths are sometimes uglier than a flat `files/` scheme, relocation needs
+careful reporting when it happens, and the namespace pass is real code that needs its own fixtures.
+
+**Alternatives rejected.** Flatten all resources to `files/<hash>_<name>` and rewrite every href
+(breaks description-embedded links, which we would then have to regex-edit). Copy the whole archive's
+resources unconditionally (violates "only the selected features", and can carry hundreds of MB of
+irrelevant data).
+
+---
+
+## ADR-020 — Standalone policy for non-portable constructs
+
+**Context.** "The export must be a standalone KMZ, not a reference to the original dataset or its
+location." Some KML constructs are pointers by nature.
+
+**Decision.** A `NetworkLink` is omitted by default and reported (inlined instead when its target is
+inside the same KMZ and already part of the selection). `file:///` references are retained as text
+because deleting them would destroy information, but are classified as non-portable. `http(s)` and
+`data:` references are retained and classified as external dependencies. Overlays and `Model` files
+with local resources are copied. Every classification appears in the export report and is surfaced in
+the UI count ("12 items could not be made standalone").
+
+**Consequences.** The file is genuinely self-contained for everything that can be, and its
+shortcomings are stated rather than hidden. Costs: an export can be slightly less complete than the
+source in a way the user must acknowledge; retaining `file:///` text means a reader will still see a
+broken link (which is the honest representation of an unresolvable dependency).
+
+**Alternatives rejected.** Silently stripping non-portable elements (violates never-silently-discard).
+Failing the export when any non-portable element exists (too brittle for real-world files). Inlining
+remote content by downloading it during export (contradicts no-automatic-network-access; also licence
+and reproducibility problems).
+
+---
+
+## ADR-021 — Clipping semantics
+
+**Context.** Clipping is requested as an *optional setting*, with whole geometry as the default.
+
+**Decision.** Clipping is an export mode, never a mutation. It clips in a local LAEA projection
+(ADR-009), inverse-projects, writes 7-decimal coordinates (≈1.1 cm), drops degenerate parts with a
+count, interpolates altitude linearly along clipped edges, preserves all feature metadata, and (by
+default) tags output with `<Data name="GeoPoint:Clipped">` so a Google Earth reader can tell the
+geometry is not the source geometry. Original vs clipped area/length are both reported.
+
+**Consequences.** Users get the analytic result without losing the option of the complete parcel
+later; two exports of the same selection can differ, and the report says which mode produced each.
+Costs: clipped vertices have no original precision to preserve (so "byte-identical" guarantees apply
+only to whole mode), and altitude after clipping is an approximation that must be stated.
+
+**Alternatives rejected.** Clipping by default (contradicts the explicit requirement, destroys
+context). Clipping stored data in place (irreversible; violates the archive-as-truth model).
+Silently omitting the tag (a reader could easily mistake a sliver for the whole feature).
+
+---
+
+## ADR-022 — Validate every export by re-importing it
+
+**Context.** The requirement is to validate the new KMZ by reopening it through GeoPoint's
+import/validation process and report anything that could not be preserved.
+
+**Decision.** Every export job automatically (a) checks the container against the KMZ rules of ADR-019,
+(b) parses `doc.kml` with the real parser, (c) imports it into a throwaway dataset through the real
+import pipeline into a scratch store, (d) structurally diffs every retained feature against the
+source (identity, folder path, vertex arrays, attributes, style resolution, times, resource hashes),
+and (e) classifies each item as preserved / intentionally changed / dropped / degraded / unverified,
+then deletes the temporary dataset. The report is shown and can be saved beside the KMZ.
+
+**Consequences.** The check is end-to-end and uses the same code path a user's later import would, so
+it catches real regressions (truncated writes, unbound prefixes, lost styles, resource mismatches)
+rather than only format sniffing. Costs: export takes longer (roughly one extra parse and insert pass,
+budgeted in the phase targets), needs scratch disk, and still cannot prove Google Earth rendering —
+that stays a separate manual checklist, and the report says so rather than implying more.
+
+**Alternatives rejected.** Zip/XML well-formedness only (misses semantic loss, which is the whole
+point). XSD validation only (proves syntax, not that features survived, and rejects legal KML variants
+that Google Earth accepts). Trusting the writer because its unit tests pass (an unfalsifiable claim at
+the exact boundary where the product's promise lives).
+
+---
+
+## Evaluation of the proposed stack, item by item
+
+| Proposed | Verdict | Reason |
+|---|---|---|
+| Tauri 2 + Rust | **Keep** | Small installer, native-speed file work, Win10/11 support verified |
+| React + TypeScript | **Keep** | Appropriate for the seven-screen UI and MapLibre |
+| MapLibre GL JS | **Keep, with constraints** | Excellent renderer; must be fed viewport queries, never whole datasets; basemap licensing handled in ADR-010 |
+| GDAL/OGR | **Replace for KML** | Documented lossy/not-KMZ-aware; deferred as an optional sidecar for *other* formats (ADR-002, ADR-014) |
+| PROJ | **Defer** | KML is EPSG:4326; geodesic math is pure Rust; avoids a C dependency entirely (ADR-007) |
+| SQLite | **Keep** | Bundled, R\*Tree confirmed, WAL, one file to back up |
+| GeoPackage | **Not for internal storage** | Rigid feature model conflicts with lossless preservation; a viable future export (ADR-005) |
+
+---
+
+## Open questions to resolve during implementation
+
+1. **Import throughput reality check (Phase 2).** What is the actual ratio of compressed KMZ to decoded
+   XML for representative files, and therefore the real disk/time cost of a 500 MB import? If node-tree
+   size is unacceptable, the fallback is "preservation-first": keep archive + raw KML, index features
+   lazily by viewport. This is a measurement, not a preference.
+2. **`printpdf` report layout (Phase 6 spike).** Tables, page breaks and a map raster must be proven on a
+   200-row report before the PDF design is fixed.
+3. **WebView2 variability (Phase 1).** Verify MapLibre GL JS on the WebView2 versions actually present on
+   Win10 21H2/22H2 and Win11, including GPU-disabled fallback.
+4. **Cross-dataset search UI (Phase 5).** Same-name features across datasets need stable identity in
+   results; decide whether "dataset" is a column or a grouping.
+5. **Fixture corpus (Phase 2).** We need legal, representative KMZ samples — including a genuinely large
+   one — supplied by the user, plus synthetic generators for the 100/250/500 MB targets.

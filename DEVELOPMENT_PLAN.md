@@ -1,0 +1,568 @@
+# GeoPoint — Development Plan
+
+**Status:** Phase 0 complete. No implementation started.
+**Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
+measured, limitations written down), and no phase starts until the previous one's exit criteria are met.
+
+---
+
+## 0. Phase status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` |
+| 1 | Tauri foundation, React shell, navigation, local database, storage root | Not started |
+| 2 | KMZ import, preservation, indexing, multiple datasets | **In progress** — parser, subset writer, round-trip validation, ZIP safety limits and SQLite/R\*Tree index implemented and tested on Linux; streaming ingest (memory) and UI not started |
+| 3 | Map, dataset layers, feature inspection | Not started |
+| 4 | Geographic search: GPS, address, radius, polygon, extraction | Not started |
+| 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | Not started (promoted from Phase 6: it is a primary purpose, not a reporting feature) |
+| 5 | Data Explorer, filtering, measurements | Not started |
+| 6 | Tabular and document exports: CSV, XLSX, PDF | Not started |
+| 7 | Windows installer, packaging, upgrade testing | Not started |
+
+---
+
+## 1. Environment decisions before Phase 1 starts
+
+Phase 0 ran on a Linux VM with no Rust, no GDAL and no Windows SDK. **Phase 1 needs a real Windows
+machine.** Required, and to be confirmed by the developer/owner before any code is written:
+
+* Windows 10 21H2+ or Windows 11 x64.
+* Visual Studio 2022 Build Tools with "Desktop development with C++" (MSVC linker + C compiler for
+  bundled SQLite).
+* Rust stable ≥ 1.90 (Tauri 2.12 MSRV), `x86_64-pc-windows-msvc` target.
+* Node 22 LTS or newer, and a package manager (npm or pnpm — pick one and keep the lockfile).
+* WebView2 runtime (present by default on supported Windows versions).
+* At least 20 GB free disk for build artefacts and the large-fixture tests.
+
+If development must continue in a Linux container, the app can be *developed* there (Rust compiles,
+tests run head-less, front end builds) but **cannot be verified end to end** — the installer and
+WebView2 behaviour are Windows facts. That limitation must be reported, never glossed.
+
+---
+
+## 2. Phase 1 — Foundation
+
+**Goal:** a running Tauri app with the seven-screen shell, a real database, a configurable storage
+root, and the CI checks that keep later phases honest.
+
+### Work
+
+1. Scaffold: `src-tauri` (Rust, workspace with `core` crate + Tauri app crate), `src` (React 18 + TS +
+   Vite), `maplibre-gl`, router, a small state layer. No UI framework beyond Tailwind and a few
+   unstyled accessible primitives — keep the dependency count low.
+2. Storage root resolution: default `%APPDATA%\GeoPoint`, overridable in Settings, created with a
+   writability probe, path recorded in `config.json`.
+3. Database: `rusqlite` (bundled), migration runner with `user_version`, WAL, `busy_timeout`, one
+   writer thread, reader pool. Create the Phase 0 schema (dataset, selection, jobs, logs) and prove
+   `rtree` is available with a test that creates a virtual table and queries it.
+4. IPC skeleton: typed commands, error type (`thiserror`) with stable codes mapped to UI messages, job
+   registry with cancellation tokens, throttled progress events, one working demo job (e.g. a
+   cancellable filesystem scan) to prove the plumbing.
+5. App shell: sidebar navigation for Dashboard, Map Explorer, KMZ Library, Geographic Search, Data
+   Explorer, Export Center, Settings; empty states that explain what to do next; a status bar showing
+   job activity and storage footprint.
+6. Logging: rotating file log under `logs/`, level configurable, no data contents in logs by default.
+7. CI on the Windows runner: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`,
+   `cargo deny check` (licences + advisories), front-end typecheck, lint, build, and a Tauri debug
+   build. Generate `THIRD_PARTY_NOTICES.md` (ADR-017).
+
+### Exit criteria
+
+* `npm run tauri dev` launches on Windows 10 and Windows 11, all seven routes render, no console errors.
+* A test proves the storage root is created, is relocatable, and that the app reports a clear error for
+  a read-only or full target.
+* A test proves `rtree` queries work and that migrations apply from empty and re-apply idempotently.
+* A cancellable job runs, reports progress, and stops within 250 ms of cancellation.
+* `cargo deny` passes and the notices file is generated.
+* Installer not required yet, but `tauri build --debug` succeeds.
+
+### Risks specific to this phase
+
+WebView2 feature variance (verify MapLibre renders on Win10 21H2 with GPU disabled); Tailwind/TS
+config churn (freeze tooling versions in the lockfiles).
+
+---
+
+## 3. Phase 2 — KMZ management (the critical phase)
+
+**Goal:** import KMZ/KML safely, preserve everything, index what we can, report what we cannot, support
+several datasets. This phase decides whether the product keeps its main promise.
+
+### Work
+
+1. **Archive layer** (ADR-003): streaming SHA-256 copy into `originals/`, atomic rename, read-only,
+   dedup by hash, integrity verification command.
+2. **Safe ZIP reader**: entry count/ratio/total caps enforced on decompressed bytes, `enclosed_name`
+   checks, symlink/encryption rejection, path-depth caps, per-entry error isolation. Unit tests built
+   around malicious fixtures (bomb, slip, symlink, encrypted, 100k empty entries).
+3. **Streaming KML parser** (ADR-002/004): `quick-xml` event loop, DTD rejection, namespace handling,
+   encoding detection and conversion, CDATA, `gx:` extensions, multiple `.kml` entries, node tree with
+   byte offsets, payload blobs for `<coordinates>`, per-element error isolation, cancellation checks.
+4. **Models and index**: `feature`, `folder`, `geometry` (WKB), `attribute`, `resource`, `undecoded`,
+   R\*Tree population, bbox/centroid computation from actual geometry.
+5. **Import job**: staged import with checkpoint, progress with phase/ETA, cancel + rollback, resume
+   after crash, import report generation and display.
+6. **KMZ Library UI**: dataset list, footprint, status, counts by geometry type, per-dataset import and
+   fidelity report, re-index, remove (with a clear statement that removing the index keeps the archive
+   until the user opts to delete it), integrity verify.
+7. **Round-trip harness**: re-emit a dataset from its raw slices and compare structure against the
+   original (element names, ordering, attributes, text, ids) — the test that proves preservation.
+8. **Fixture generators**: synthetic KMZ builders producing nested folders (12 levels), mixed
+   geometries, `ExtendedData` + `SchemaData` + `<Schema>`, inline styles and `StyleMap`, icons,
+   `TimeStamp`/`TimeSpan`, `gx:Track`, unknown namespaced elements, CDATA descriptions, UTF-16 variant,
+   and deliberately malformed variants. Sizes 1 MB / 10 MB / 100 MB / 250 MB / 500 MB generated on
+   demand, **not committed** (keep the repository and checkpoints small).
+
+### Exit criteria
+
+* All malicious fixtures are rejected with a specific, user-readable reason; nothing is written outside
+  the dataset root; no partial archive is left behind.
+* The round-trip harness passes on every fixture, including unknown elements and 12-level nesting.
+* A dataset can be deleted and fully re-indexed from `originals/` with identical query results
+  (row counts, hashes of ordered feature ids, geometry WKB hashes).
+* An interrupted import leaves no visible dataset; re-running it succeeds.
+* The document-assembly writer (pruned folder projection, style/schema closure, namespace closure,
+  resource copy) exists as a library with unit tests, because the round-trip harness consumes it. It
+  is *not* yet wired to a search result set — that is Phase 4B.
+* Measured numbers reported for 100 / 250 / 500 MB fixtures on real hardware: import wall time, peak
+  RSS, `library.db` growth, archive size, decoded XML size, features/second. **These are reported as
+  measurements, not targets.**
+
+### Performance targets (to be validated or revised with the measurements above)
+
+| Fixture | Target import time | Target peak RSS |
+|---|---|---|
+| 100 MB | ≤ 90 s | ≤ 600 MB |
+| 250 MB | ≤ 4 min | ≤ 900 MB |
+| 500 MB | ≤ 10 min | ≤ 1.5 GB |
+
+If the 500 MB target is missed, the response is a documented design revision (offer
+"preservation-first" mode: archive + lazily indexed features), not a quietly relaxed target. A 500 MB
+KMZ can contain hundreds of millions of coordinate pairs; the honest promise is bounded memory,
+cancellation and a progress number, not instant import.
+
+### Data-integrity gate (blocks Phase 3)
+
+No dataset may reach `ready` unless: archive hash verified, decoded XML fully consumed without a
+fatal parse error, every element accounted for as either modelled or recorded in `undecoded`, and the
+round-trip harness green for that dataset's structure.
+
+---
+
+## 4. Phase 3 — Mapping
+
+**Goal:** explore data on an interactive map without loading it into the browser.
+
+### Work
+
+1. MapLibre integration with the basemap registry and the Rust tile proxy (ADR-010): OSM default with
+   attribution and identifying User-Agent, disk cache, user-configured satellite URL, local
+   MBTiles/PMTiles option, offline behaviour that degrades to a blank-but-labelled canvas.
+2. `query_viewport` command: bbox + zoom + dataset filter + optional LOD, hard caps on features and
+   payload, cursor pagination; WKB → GeoJSON in Rust.
+3. Layers: points, lines, polygon fills/outlines, selection highlight, using `promoteId` and a small
+   fixed layer count.
+4. Density grid for low zooms, with a "zoom in to see features" affordance instead of a frozen map.
+5. Feature inspector: click → full record from SQLite including attributes, folder path, times, raw XML
+   slice; highlight; "zoom to feature"; copy coordinates.
+6. Dataset layer control: per-dataset visibility, ordering, opacity, colour by geometry type; multiple
+   datasets visible at once.
+
+### Exit criteria
+
+* Panning/zooming a 500 MB dataset stays interactive; p95 viewport command ≤150 ms; browser heap stays
+  flat over a 5-minute pan session (measured, not assumed).
+* No command returns unbounded data: caps are enforced and the UI states when it is showing a subset.
+* Basemap attribution is always visible; disabling network leaves the app fully usable.
+* Offline tile source renders correctly from a local file.
+
+---
+
+## 5. Phase 4 — Geographic search and extraction
+
+**Goal:** select an area by GPS, address, radius or drawn polygon, and extract intersecting features.
+
+### Work
+
+1. Selection tools: click-to-centre, lat/lon entry with validation and multiple formats (decimal,
+   DMS), radius presets (1/5/10/15/25/50/100 mi) plus custom value and unit, polygon draw/edit
+   (add/move/delete vertices, close, undo), save/reopen/rename/delete selections.
+2. Address search: Nominatim client per ADR-011 (single-shot, rate limiter, cache, attribution,
+   configurable provider, coordinate fallback).
+3. Search execution: the two-stage pipeline of ADR-006, antimeridian handling, `inside`/`crosses`/
+   `touches` classification, geodesic distances, cross-dataset search.
+4. Results: whole original geometry by default (ADR-008), optional "portion inside" toggle, map
+   highlight of results, counts by dataset and geometry type, result persistence as a saved selection
+   result set.
+5. Extraction: materialise a result set that later phases (Data Explorer, Export Center) consume
+   without re-running the query.
+
+### Exit criteria
+
+* A hand-computed test set (points just inside/outside the radius, a line crossing it, a polygon
+  containing the centre, a polygon entirely outside, a feature at the antimeridian) returns exactly
+  the expected classifications.
+* Distances match an independent geodesic calculation within 0.5 m at 100 km.
+* A partially intersecting polygon is returned whole by default and the clipped variant is only
+  produced when requested.
+* Searching two datasets at once labels results by dataset.
+
+---
+
+## 5A. Phase 4B — KMZ subset export (primary feature)
+
+**Goal:** turn a search result into a standalone, Google-Earth-openable KMZ that preserves the
+original data, with an opt-in clipping mode and mandatory post-export validation. Full specification:
+`KMZ_SUBSET_EXPORT.md`.
+
+### Work
+
+1. Result-set object: immutable feature-id set + dataset ids + geometry mode, produced by Phase 4 and
+   consumed by the writer and the Export Center. Never re-runs the query.
+2. Writer core (started in Phase 2 for the round-trip harness): pruned folder projection, raw-slice
+   emission, style/schema closure, namespace closure, deterministic output.
+3. Resource closure and path preservation: classify every href, copy from the read-only original,
+   relocate only unsafe paths, hash and record; per-file and total caps.
+4. Container writer: `doc.kml` first, Deflate/Stored, no absolute paths, UTF-8, size guards, atomic
+   `.part` → rename write.
+5. Clip mode: LAEA clip, degenerate-part removal, 7-decimal output, altitude interpolation, optional
+   `GeoPoint:Clipped` tag, original-vs-clipped measurement reporting.
+6. Standalone policy: `NetworkLink` drop/inline, `file:///` and `http(s)` classification, overlay and
+   `Model` resource copying.
+7. UI: the export dialog of §2.1, native save dialog, remembered directory, progress, cancel, result
+   summary, report view, "Open folder" and "Open in Google Earth" actions.
+8. Self-validation: container check → real re-import into a scratch dataset → structural diff →
+   classification report → cleanup.
+9. Google Earth Pro compatibility checklist (`KMZ_SUBSET_EXPORT.md` §11) executed and recorded.
+
+### Exit criteria
+
+* Every row of the §13 test matrix passes, including 12-level nesting, style closure, unknown
+  namespaces, description-embedded balloon images, and both whole and clipped modes.
+* Whole-geometry exports are proven byte-identical in coordinate text to the source.
+* Exports open in Google Earth Pro with correct folders, icons, balloons, `ExtendedData` and complete
+  crossing polygons; the checklist is recorded with any failure listed as a limitation.
+* An export copied to a different directory, with networking disabled for local resources, still
+  renders.
+* Cancelling leaves no `.part` file and an unchanged destination; the original archive hash is
+  unchanged before and after.
+* Measured export times for 10k and 100k features, reported honestly.
+
+---
+
+## 6. Phase 5 — Data Explorer and measurements
+
+**Goal:** search, sort, filter and inspect results; compute and display all requested measurements.
+
+### Work
+
+1. Results grid: virtualised, server-paginated (`LIMIT/OFFSET` or keyset), columns for name,
+   description, dataset, folder path, geometry type, distance, area/length, time, and dynamic attribute
+   columns discovered from the result set.
+2. Filtering: text (name/description), attribute key/value filters, geometry type, folder subtree,
+   distance range, has-time; sortable by every displayed numeric/text column.
+3. Row → map highlight, map → row sync, multi-select with aggregate statistics.
+4. Measurements panel per ADR / architecture §7.6: distance between two points, centre-to-feature
+   distance, polygon acreage, square miles, perimeter, union vs sum of selected areas, area inside the
+   boundary. Unit switcher: mi, ft, km, m, acres, sq mi, ha.
+5. Explicit labels for straight-line vs (not available) road distance, and a note on geodesic method.
+6. Export-ready state: the current result set + measurement summary is a first-class object the
+   Export Center can consume.
+
+### Exit criteria
+
+* Grid handles 100k result rows with virtualised scrolling and no layout stalls (measured).
+* Every filter and sort combination is parameterised SQL (no string-built SQL) and covered by tests.
+* Area of a known parcel compared against an authoritative value within 0.1% (documented source).
+* Unit conversions round-trip correctly and are covered by table-driven tests.
+
+---
+
+## 7. Phase 6 — Tabular and document exports
+
+**Goal:** CSV, XLSX and PDF exports that preserve what they can and report what they cannot. (KMZ
+subset export moved to Phase 4B: it is a primary output, and its fidelity requirements are stricter
+than any tabular format can meet.)
+
+### Work
+
+1. Export job framework: cancellable, progress, sidecar fidelity report, output naming, collision
+   handling, "open containing folder" action.
+2. CSV: streamed, UTF-8 with BOM option for Excel, WKT geometry, lon/lat, folder path, measurements.
+3. XLSX (`rust_xlsxwriter`): sheets for features, attributes, folders, selection metadata, measurement
+   summary, import/export reports; typed cells, frozen headers, autofilter, sensible widths.
+4. Reuse the Phase 4B export job framework (progress, cancel, atomic write, fidelity report, reported
+   classifications) so all formats behave identically.
+5. PDF (`printpdf`): report with selection parameters, measurement summary, feature table (chunked),
+   map snapshot rendered from the current view, and the fidelity report. **Phase 6 starts with a
+   half-day spike** proving tables, page breaks and an embedded image before the layout is committed.
+6. Fidelity reporting per format and per export, shown in the UI and stored beside the file.
+
+### Exit criteria
+
+* All four formats open correctly in their target applications (Excel, GIS tool, PDF reader) — verified
+  by inspection, and where possible re-imported into GeoPoint.
+* A 100k-feature export completes without OOM and reports progress; cancellation leaves no partial file
+  presented as complete.
+* Every export states what it omitted.
+
+---
+
+## 8. Phase 7 — Release
+
+**Goal:** a signed-or-documented Windows installer that installs, upgrades and uninstalls cleanly.
+
+### Work
+
+1. NSIS `-setup.exe` with `currentUser` install, `embedBootstrapper` WebView2 mode, `bundleVCRuntime`,
+   icons, version metadata, licence/attribution page (ADR-016).
+2. Data-directory separation verified: install, uninstall and reinstall never touch user data.
+3. Upgrade test: install v1, import a dataset, install v2 over it, verify data intact and migration
+   applied once with a pre-migration backup. Downgrade refused.
+4. Dependency audit for the shipped binary: no missing DLLs on a clean Windows VM (test on a machine
+   without Rust/VS/Node).
+5. First-run experience: storage root creation, basemap consent, brief tour of import → search →
+   export.
+6. Documentation: install notes, SmartScreen/Smart App Control guidance, backup/restore, data
+   locations, known limitations.
+7. Optional (CI): MSI artefact, portable ZIP, checksums.
+
+### Exit criteria
+
+* Clean-VM install on Windows 10 22H2 and Windows 11 succeeds; app launches and imports a fixture.
+* Uninstall leaves user data unless explicitly chosen; reinstall reconnects to it.
+* No SmartScreen-triggered *failure* (a warning is documented; a block on Smart App Control is
+  documented as a known limitation).
+* Installer size, launch time and idle memory measured and reported.
+
+---
+
+## 9. Test strategy
+
+### Layers
+
+* **Unit (Rust).** Parser events per KML construct; ZIP limit enforcement; coordinate parsing and
+  lon/lat ordering; geodesic distance/area against known values; projection round-trips; SQL builders;
+  export cell formatting; cancellation checks.
+* **Property/fuzz.** The KML parser is the highest-risk surface: `cargo-fuzz` targets for the XML
+  reader and the ZIP entry reader, asserting no panic and bounded memory. Also a round-trip property:
+  parse → emit → parse is structurally stable.
+* **Integration (Rust).** Import fixtures into a temp store; assert counts, hashes, `undecoded`
+  contents; delete index and rebuild; interrupt and resume; export and re-import.
+* **Front end.** Vitest for pure logic and formatting (units, measurement display); no heavy DOM
+  testing. Manual/scripted verification on Windows for WebView2-specific behaviour.
+* **Manual GIS validation.** Compare a handful of real datasets in GeoPoint against QGIS/Google Earth:
+  feature counts, bounds, a few areas and distances. This is the only way to catch "we parsed it
+  differently from everyone else" errors.
+
+### Fixtures
+
+Generated on demand by a script (committed) into an ignored directory (not committed), covering:
+clean minimal, nested-depth, mixed geometry, extended data/schema, styles/stylemap, times/gx:track,
+resources/icons, unknown namespaces, UTF-16, malformed coordinates, truncated XML, zip bomb, zip slip,
+symlink entries, encrypted entries, empty placemarks, antimeridian-crossing polygon, polar area, and
+the size ladder 1/10/100/250/500 MB. Real user data is used for the final acceptance pass only, in a
+local store outside the repository.
+
+### What will never be claimed without evidence
+
+Import throughput, memory ceilings, viewport latency, installer size, clean-VM behaviour, and "works
+on Windows 10" are all reported only with the run that produced the number, on named hardware and OS
+build.
+
+---
+
+## 10. Definition of done (every phase)
+
+1. Code merged with tests that cover the new behaviour, including its failure paths.
+2. `cargo fmt`, `clippy -D warnings`, `cargo test`, `cargo deny`, front-end typecheck and lint pass.
+3. The phase's own exit criteria demonstrated, with the commands and outputs recorded.
+4. Documentation updated: architecture or decisions changed, plus the user-facing help text.
+5. A short honest report: what was built, what was measured, what was not verified, what changed in the
+   plan, and the next phase's first step.
+6. No user data modified or deleted by the work itself; any migration has a tested backup path.
+
+---
+
+## 11. Sequencing dependencies
+
+```
+Phase 1 (shell + db + jobs)
+   └─ Phase 2 (archive, parser, index)  ← critical path, decides the product
+        ├─ Phase 3 (map, viewport queries)
+        │     └─ Phase 4 (search + extraction)
+        │           ├─ Phase 4B (KMZ subset export)  ← primary purpose, do not defer
+        │           └─ Phase 5 (explorer + measurements)
+        │                 └─ Phase 6 (tabular + PDF)  ─┐
+        └──────────────────────────────────────────────┴─ Phase 7 (installer, release)
+```
+
+Phase 2 must not start before the Phase 1 job/cancellation plumbing exists (an uncancellable importer
+is worse than none). Phase 3 must not start before `query_viewport` exists, or the map will grow a
+"load everything" code path that later has to be removed. Phase 4B must not start before the writer
+core and the round-trip harness from Phase 2 are green — exporting a structure we cannot yet verify
+would be guessing, not engineering.
+
+---
+
+## 12. Immediate next steps (start of Phase 1)
+
+1. Confirm the Windows development machine and toolchain (§1) — this is a hard prerequisite, not a
+   formality, because nothing in Phase 0 could be verified on Windows.
+2. Scaffold the Tauri workspace and Vite front end; get an empty window with the seven routes.
+3. Implement storage root resolution + `config.json` + logging.
+4. Implement the migration runner and the Phase 0 schema; add the `rtree` availability test.
+5. Implement the job registry, cancellation and throttled progress with a demo job.
+6. Turn on CI (`cargo deny`, clippy, tests, typecheck) so every later phase inherits the checks.
+7. Report back with the first measurements: debug build size, cold start time, idle memory.
+
+---
+
+## 13. Progress log
+
+### 2026-11-24 — Phase 2 spike (partial; Linux; no UI)
+
+**Built** in `crates/geopoint-core` (Tauri-free, so it can be tested head-lessly):
+
+* `kmz.rs` — KMZ reader that selects the document the way Google Earth does (first `.kml` entry),
+  accepts a bare `.kml`, enforces a size ceiling and rejects `DOCTYPE` before any content is trusted.
+* `tree.rs` — lossless node tree over `quick-xml`, with exact byte spans per element, namespace
+  declarations, attribute order, CDATA text decoding, folder/feature index, `ExtendedData` and
+  `SchemaData` extraction, polygon rings, `gx:Track`, time primitives, bounds.
+* `export.rs` — subset KMZ writer: pruned folder projection, ancestor retention, folder metadata kept,
+  `styleUrl`/`schemaUrl` transitive closure, namespace closure, resource closure with path
+  preservation and relocation of unsafe paths, `doc.kml` written first, atomic `.part` → rename,
+  source hash asserted unchanged, warnings for non-portable constructs.
+* `validate.rs` — re-parses the export and diffs it against the source selection (name, description,
+  address, geometry type, coordinate text, polygon rings, attributes, folder path, style, times, id).
+
+**Verified** — `cargo test`: 21 tests pass (9 unit, 12 integration); `cargo clippy --all-targets -- -D
+warnings` clean; `cargo fmt --check` clean. Covered: all-features and single-feature exports, 3-level
+folder nesting with folder descriptions, style + `StyleMap` + `Schema` closure, byte-identical
+resources, preserved relative paths, unknown namespace prefixes declared on the output root,
+byte-identical coordinates, `NetworkLink`/overlay omission with warnings, clean validation round trip,
+validation catching a tampered export, original file unchanged, no `.part` left behind, empty
+selection rejected.
+
+**Defects the tests caught** (both would have shipped silently): parent links were never written, so
+ancestor retention produced empty documents; and `schemaUrl` is an *attribute* on `<SchemaData>`, not
+an element, so the schema was never re-emitted.
+
+**Not done in the spike, still required for Phase 2:** SQLite index and R\*Tree (spike uses in-memory
+structures); true streaming ingest (the spike loads the decoded document into memory behind an 8 GiB
+ceiling); ZIP safety limits (entry counts, ratios, symlinks, path traversal) beyond the size guard;
+resource relocation edge cases including ZIP64; the import report UI; the large-fixture ladder
+(100/250/500 MB).
+
+**Not verified anywhere yet:** Google Earth Pro rendering, Windows build, WebGL map behaviour.
+
+### 2026-11-24 (later) — ZIP safety, SQLite index, first real measurements
+
+**Added**
+
+* `kmz.rs` — `ArchiveLimits` + `check_archive`: entry-count cap, per-entry ceiling, total-expansion cap,
+  compression-ratio cap with a grace window for small files, `enclosed_name` path-traversal rejection,
+  symlink rejection. Checked before any entry is read; the KML read path also caps the bytes it
+  actually consumes.
+* `store.rs` — SQLite index via `rusqlite` with `bundled` SQLite (no external DLL): dataset, folder,
+  feature, geometry, attribute tables plus an `rtree` bbox table; bbox prefilter query, attribute
+  lookup, schema version. Verified that the bundled build has R\*Tree working (the query returns
+  correct overlaps; this was checked by test, not assumed).
+* `gen_fixture` and `bench_import` binaries for scaling work.
+
+**Tests:** 32 pass (14 unit, 12 subset export, 6 hostile-archive). `clippy -D warnings` clean,
+`cargo fmt --check` clean.
+
+**First measurements** (this Linux VM: 2 vCPU, 3 GB RAM, release build; 100 000 synthetic features,
+nested folders, polygon with a hole, `ExtendedData`, style, icon):
+
+| Metric | Value |
+|---|---|
+| KMZ archive | 3.08 MB |
+| Decoded KML | 65.46 MB (21× — synthetic text, real files with imagery compress less) |
+| Nodes in tree | 1 402 209 |
+| `read_kml` | 147 ms |
+| `Document::parse` | 1 022 ms |
+| feature index | 757 ms |
+| SQLite import | 3 718 ms |
+| **total ingest** | **5 645 ms** |
+| `library.db` | 54.7 MB (≈547 B/feature) |
+| **peak RSS** | **726 MB** |
+
+**What this proves, and what it rules out.** Peak RSS is ≈11× the decoded document size, because the
+node tree holds three `String`s per element and the document is held whole in memory. Linear
+extrapolation: a 500 MB KMZ at this ratio (≈10 GB of KML) would need on the order of 100 GB of RAM,
+and even at a realistic 5× ratio it would need several GB. **The current in-memory design cannot meet
+the 500 MB requirement.** That is a measured fact, not a worry, and it makes the next step
+non-optional rather than discretionary.
+
+### 2026-11-24 (later still) — streaming ingest replaces the node tree for imports
+
+`ingest.rs` maps the extracted `doc.kml`, walks it once with the same limits and DTD rejection, and
+writes each placemark — together with its original markup — straight into SQLite. No node per
+element is kept, so memory no longer scales with element count. The tree parser remains as the
+reference implementation used by subset export and by the parity test.
+
+**Tests:** 38 pass (14 unit, 12 subset export, 6 hostile archive, 6 streaming). `clippy -D warnings`
+and `fmt --check` clean.
+
+| Fixture | Path | Peak RSS | Ingest time | `library.db` |
+|---|---|---|---|---|
+| 100k features (65 MB KML) | tree (previous) | 726 MB | 5.09 s | 54.7 MB |
+| 100k features (65 MB KML) | **streaming** | **69 MB** | 5.08 s | 121.7 MB |
+| 400k features (263 MB KML) | **streaming** | **258 MB** | 21.0 s | 487.6 MB |
+
+**Interpretation.** Peak memory is now ≈ the mapped file plus a small constant (69 MB at 65 MB KML,
+258 MB at 263 MB KML), i.e. O(document size) rather than O(element count). That is a 10.5×
+reduction at 100k features with no speed cost. The database roughly doubles because each feature's
+original `<Placemark>` markup is stored — that is the price of lossless re-export, and it is a
+deliberate trade, not an accident. Throughput is ~19 µs/feature and linear.
+
+**Caveat on the RSS numbers:** they include the memory-mapped pages that were touched. Those pages
+are file-backed and reclaimable, so real pressure is lower than the figure suggests; the figure is
+reported as measured rather than adjusted.
+
+### 2026-11-24 (end of day) — the writer now reads from SQLite
+
+Ingest captures folder start tags, folder-level metadata (name, description, visibility, Region, …)
+and the document's namespace declarations, so the index is a faithful source rather than a summary.
+`export_dataset` rebuilds the KMZ from it: stored per-feature markup emitted verbatim, the folder
+tree rebuilt and pruned to the ancestors of the selection, styles and schemas re-emitted whole,
+namespace declarations restored, referenced resources copied at their original paths, `doc.kml`
+first, `.part` → rename, and the source hash asserted unchanged afterwards.
+`validate_dataset_export` re-imports the output through the same streaming ingester and compares
+counts, names, geometry types, folder paths, attributes and stored markup.
+
+**Tests:** 43 pass (14 unit, 3 database export, 8 streaming ingest, 12 subset export, 6 hostile
+archive). `clippy -D warnings` and `fmt --check` clean.
+
+| Run (100k features) | Result |
+|---|---|
+| export 500 selected features | 13–77 ms across runs, 6 folders kept, 16.7 KB, validated |
+| export all 100,000 | 1.11 s, 1,100 folders, 3,081,886 B, validated |
+| original archive | 3,082,120 B |
+
+Round-trip size is within 234 bytes of the original archive, and re-import matches on every compared
+property — the strongest evidence so far that the lossless claim actually holds.
+
+**Known gaps in the database path.** The tree path still covers the first two:
+
+1. Document-level non-style elements — `GroundOverlay`, `ScreenOverlay`, `NetworkLink`, `LookAt`,
+   custom vendor elements — are not captured by ingest and are therefore absent from DB exports.
+2. Sibling order: within a folder, placemarks are emitted after subfolders instead of interleaved
+   in their original positions.
+3. Resources are path-preserving only; relocation is not implemented, and a missing resource is a
+   warning rather than an error.
+
+**Next (in order)**
+
+1. Capture document-level elements and sibling order, then require both export paths to agree on a
+   fixture corpus.
+2. The Tauri shell and the seven screens, then wiring a search result set to the writer (Phase 4B).
+3. Real KMZ files remain the missing input: compression ratios, unusual dialects and Google Earth
+   behaviour are all still unverified.
+
+**Still unverified everywhere:** Google Earth Pro rendering, Windows/MSVC build, real-world KMZ
+compression ratios (no real files available yet), and the 250/500 MB sizes — the ladder is blocked on
+both the memory work and real fixtures.

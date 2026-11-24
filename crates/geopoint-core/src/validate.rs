@@ -1,0 +1,189 @@
+//! Post-export validation: re-import the file we just wrote and diff it
+//! against the source selection.
+//!
+//! This uses the same reader the application imports with, so it catches real
+//! regressions (truncated writes, lost folders, broken styles) rather than
+//! only checking that the container looks plausible.
+
+use std::path::Path;
+
+use crate::export::ExportError;
+use crate::kmz;
+use crate::tree::{Document, Feature};
+
+#[derive(Debug, Default)]
+pub struct ValidationReport {
+    pub ok: bool,
+    pub source_features: usize,
+    pub exported_features: usize,
+    pub mismatches: Vec<String>,
+}
+
+/// Compare an export against the source, in selection order.
+pub fn validate_subset(
+    source: &Path,
+    exported: &Path,
+    selected: &[usize],
+) -> Result<ValidationReport, ExportError> {
+    let source_doc = Document::parse(&kmz::read_kml(source)?)?;
+    let exported_doc = Document::parse(&kmz::read_kml(exported)?)?;
+
+    let src = source_doc.index();
+    let got = exported_doc.index();
+
+    let mut report = ValidationReport {
+        source_features: src.features.len(),
+        exported_features: got.features.len(),
+        ..Default::default()
+    };
+
+    if got.features.len() != selected.len() {
+        report.mismatches.push(format!(
+            "feature count: expected {}, found {}",
+            selected.len(),
+            got.features.len()
+        ));
+    }
+
+    for (pos, &si) in selected.iter().enumerate() {
+        let Some(a) = src.features.get(si) else {
+            report
+                .mismatches
+                .push(format!("source feature #{si} missing"));
+            continue;
+        };
+        let Some(b) = got.features.get(pos) else {
+            continue;
+        };
+        diff_feature(pos, a, b, &mut report.mismatches);
+    }
+
+    report.ok = report.mismatches.is_empty() && report.exported_features == selected.len();
+    Ok(report)
+}
+
+fn diff_feature(pos: usize, a: &Feature, b: &Feature, issues: &mut Vec<String>) {
+    let label = a
+        .name
+        .clone()
+        .or_else(|| a.id.clone())
+        .unwrap_or_else(|| format!("feature #{pos}"));
+
+    macro_rules! cmp {
+        ($field:expr, $an:expr, $bn:expr) => {
+            if $an != $bn {
+                issues.push(format!(
+                    "{label}: {} differs ({:?} vs {:?})",
+                    $field, $an, $bn
+                ));
+            }
+        };
+    }
+
+    cmp!("name", &a.name, &b.name);
+    cmp!("description", &a.description, &b.description);
+    cmp!("address", &a.address, &b.address);
+    cmp!("geometry type", &a.geom_type, &b.geom_type);
+    cmp!("styleUrl", &a.style_url, &b.style_url);
+    cmp!("folder path", &a.folder_path, &b.folder_path);
+    cmp!("coordinates", &a.coords_text, &b.coords_text);
+    cmp!("polygon rings", &a.rings, &b.rings);
+    cmp!("times", &a.time_begin, &b.time_begin);
+    cmp!("id", &a.id, &b.id);
+
+    let mut aa = a.attributes.clone();
+    let mut bb = b.attributes.clone();
+    aa.sort();
+    bb.sort();
+    cmp!("attributes", &aa, &bb);
+}
+
+mod db_validate {
+    use super::*;
+    use crate::ingest::ingest;
+    use crate::kmz::ArchiveLimits;
+    use crate::store::{DatasetId, Store};
+    use std::path::Path;
+
+    #[derive(Debug, thiserror::Error)]
+    pub enum DatasetValidationError {
+        #[error(transparent)]
+        Ingest(#[from] crate::ingest::IngestError),
+        #[error(transparent)]
+        Store(#[from] crate::store::StoreError),
+        #[error("io error: {0}")]
+        Io(#[from] std::io::Error),
+    }
+
+    /// Re-import an exported file and compare it with the records it came from.
+    ///
+    /// Comparison is on what a user can observe: feature count and order,
+    /// names, geometry types, folder paths, attributes and the stored markup.
+    pub fn validate_dataset_export(
+        source: &Store,
+        dataset_id: DatasetId,
+        exported: &Path,
+        scratch: &Path,
+        expected_ids: Option<&[i64]>,
+    ) -> Result<ValidationReport, DatasetValidationError> {
+        let db = scratch.join("revalidate.db");
+        let _ = std::fs::remove_file(&db);
+        std::fs::create_dir_all(scratch)?;
+        let mut fresh = Store::open(&db)?;
+        let ingested = ingest(
+            exported,
+            &mut fresh,
+            &scratch.join("kml"),
+            "revalidate",
+            &ArchiveLimits::default(),
+        )?;
+
+        let mine = source.export_features(dataset_id, expected_ids)?;
+        let theirs = fresh.export_features(ingested.dataset_id, None)?;
+
+        let mut mismatches = Vec::new();
+        if mine.len() != theirs.len() {
+            mismatches.push(format!(
+                "feature count: source {} vs exported {}",
+                mine.len(),
+                theirs.len()
+            ));
+        }
+        for (a, b) in mine.iter().zip(theirs.iter()) {
+            let label = a.name.clone().unwrap_or_default();
+            if a.name != b.name {
+                mismatches.push(format!("name: {:?} vs {:?}", a.name, b.name));
+            }
+            if a.geom_type != b.geom_type {
+                mismatches.push(format!(
+                    "{label}: geometry {:?} vs {:?}",
+                    a.geom_type, b.geom_type
+                ));
+            }
+            let pa = source.folder_path_for(a.id)?;
+            let pb = fresh.folder_path_for(b.id)?;
+            if pa != pb {
+                mismatches.push(format!("{label}: folder {pa:?} vs {pb:?}"));
+            }
+            let mut aa = source.attributes(a.id)?;
+            let mut ab = fresh.attributes(b.id)?;
+            aa.sort();
+            ab.sort();
+            if aa != ab {
+                mismatches.push(format!("{label}: attributes differ"));
+            }
+            if a.raw_xml != b.raw_xml {
+                mismatches.push(format!("{label}: stored markup changed"));
+            }
+        }
+
+        Ok(ValidationReport {
+            ok: mismatches.is_empty(),
+            source_features: mine.len(),
+            exported_features: theirs.len(),
+            mismatches,
+        })
+    }
+}
+
+pub use db_validate::{validate_dataset_export, DatasetValidationError};
