@@ -38,7 +38,25 @@ pub enum IngestError {
     NotUtf8,
     #[error("decoded KML exceeded {limit} bytes")]
     KmlTooLarge { limit: u64 },
+    #[error("cancelled")]
+    Cancelled,
 }
+
+/// Progress from the streaming parse, and a way to stop it.
+///
+/// The parser reports the feature count and byte offset it has reached; a
+/// cancelling observer makes it stop and the caller rolls the partial dataset
+/// back, so a cancelled import leaves nothing behind.
+pub trait IngestObserver {
+    fn progress(&mut self, _features: usize, _bytes: u64, _total_bytes: u64) {}
+    fn cancelled(&mut self) -> bool {
+        false
+    }
+}
+
+/// An observer that ignores progress and never cancels.
+pub struct Silent;
+impl IngestObserver for Silent {}
 
 #[derive(Debug, Default)]
 pub struct IngestReport {
@@ -244,6 +262,21 @@ pub fn ingest(
     name: &str,
     limits: &ArchiveLimits,
 ) -> Result<IngestReport, IngestError> {
+    ingest_with(source, store, scratch, name, limits, &mut Silent)
+}
+
+/// Ingest while reporting progress and honouring cancellation.
+pub fn ingest_with<O: IngestObserver>(
+    source: &Path,
+    store: &mut Store,
+    scratch: &Path,
+    name: &str,
+    limits: &ArchiveLimits,
+    observer: &mut O,
+) -> Result<IngestReport, IngestError> {
+    if observer.cancelled() {
+        return Err(IngestError::Cancelled);
+    }
     let extracted = extract_kml(source, scratch, limits)?;
     let file = File::open(&extracted.path)?;
     let len = file.metadata()?.len();
@@ -253,7 +286,7 @@ pub fn ingest(
     let text = std::str::from_utf8(&mmap).map_err(|_| IngestError::NotUtf8)?;
 
     store.begin_bulk()?;
-    match ingest_text(text, store, name) {
+    match ingest_text(text, store, name, observer) {
         Ok(mut report) => {
             store.commit_bulk()?;
             report.kml_bytes = len;
@@ -266,7 +299,14 @@ pub fn ingest(
     }
 }
 
-fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport, IngestError> {
+fn ingest_text<O: IngestObserver>(
+    text: &str,
+    store: &mut Store,
+    name: &str,
+    observer: &mut O,
+) -> Result<IngestReport, IngestError> {
+    let total_bytes = text.len() as u64;
+    let mut events: u64 = 0;
     let dataset_id = store.create_dataset(name, None)?;
     let mut report = IngestReport {
         dataset_id,
@@ -296,6 +336,12 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     let mut buf = Vec::new();
 
     loop {
+        events += 1;
+        // Checking an atomic every event would be wasteful on a 500 MB file;
+        // this is still responsive enough to feel immediate.
+        if events.is_multiple_of(1024) && observer.cancelled() {
+            return Err(IngestError::Cancelled);
+        }
         let before = reader.buffer_position() as usize;
         let event = reader.read_event_into(&mut buf);
         let after = reader.buffer_position() as usize;
@@ -522,6 +568,9 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                             raw,
                         )?;
                         report.features += 1;
+                        if report.features.is_multiple_of(250) {
+                            observer.progress(report.features, after as u64, total_bytes);
+                        }
                     }
                     "Folder" => {
                         let parent = containers.last().and_then(|f| f.folder_row);
@@ -678,6 +727,9 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                             raw,
                         )?;
                         report.features += 1;
+                        if report.features.is_multiple_of(250) {
+                            observer.progress(report.features, after as u64, total_bytes);
+                        }
                     }
                 }
 
@@ -721,6 +773,7 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     }
     report.unsupported = unsupported;
     report.styles = styles.len();
+    observer.progress(report.features, total_bytes, total_bytes);
     Ok(report)
 }
 

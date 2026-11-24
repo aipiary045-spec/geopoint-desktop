@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { demoDatasets, demoMapShapes, demoPreview, demoSearch } from "./demo";
 
@@ -21,6 +22,34 @@ export interface Storage {
   index_bytes: number;
   originals_bytes: number;
   datasets: number;
+}
+
+export interface Progress {
+  phase: string;
+  done: number;
+  total: number;
+  features: number;
+}
+
+/** Subscribe to import progress; resolves null in the browser demo. */
+export async function onImportProgress(
+  cb: (p: Progress) => void,
+): Promise<UnlistenFn | null> {
+  if (!isDesktop) return null;
+  return listen<Progress>("import-progress", (e) => cb(e.payload));
+}
+
+export async function onExportProgress(
+  cb: (p: Progress) => void,
+): Promise<UnlistenFn | null> {
+  if (!isDesktop) return null;
+  return listen<Progress>("export-progress", (e) => cb(e.payload));
+}
+
+/** Ask the running import to stop; false when nothing is cancellable. */
+export async function cancelOperation(): Promise<boolean> {
+  if (!isDesktop) return false;
+  return invoke<boolean>("cancel_operation");
 }
 
 export interface Totals {

@@ -7,6 +7,8 @@ import {
   ExportResult,
   FeatureCollection,
   Preview,
+  Progress,
+  cancelOperation,
   exportArea,
   formatArea,
   formatLength,
@@ -18,6 +20,8 @@ import {
   deleteDataset,
   formatBytes,
   mapShapes,
+  onExportProgress,
+  onImportProgress,
   previewArea,
   searchFeatures,
   storageStats,
@@ -26,6 +30,34 @@ import {
 type Mode = "circle" | "draw";
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
+
+function progressLabel(p: Progress): string {
+  switch (p.phase) {
+    case "reading":
+      return `Reading ${formatBytes(p.done)} of ${formatBytes(p.total)}`;
+    case "copying":
+      return `Copying ${formatBytes(p.done)} of ${formatBytes(p.total)}`;
+    case "indexing":
+      return `${p.features.toLocaleString()} features indexed · ${formatBytes(p.done)} of ${formatBytes(p.total)} read`;
+    case "verifying":
+      return `Checking the stored copy · ${formatBytes(p.done)} of ${formatBytes(p.total)}`;
+    case "selecting":
+      return "Finding features in the area…";
+    case "writing":
+      return "Writing the KMZ…";
+    case "validating":
+      return "Validating by re-importing the export…";
+    case "done":
+      return "Done";
+    default:
+      return p.phase;
+  }
+}
+
+function progressPercent(p: Progress): number | null {
+  if (p.total <= 0) return null;
+  return Math.min(100, Math.round((p.done / p.total) * 100));
+}
 
 /** Screen distance between traced points; keeps a freehand outline affordable. */
 const TRACE_STEP_PX = 6;
@@ -85,6 +117,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [storage, setStorage] = useState<Storage | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [viewInfo, setViewInfo] = useState<{
     matched: number;
     returned: number;
@@ -371,6 +404,28 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, areaReady, mode, center, radius, ring]);
 
+  // The shell emits progress on two channels; both feed the same bar because
+  // only one long operation can run at a time.
+  useEffect(() => {
+    let disposed = false;
+    const stop: (() => void)[] = [];
+    void (async () => {
+      const unlisten = await Promise.all([
+        onImportProgress(setProgress),
+        onExportProgress(setProgress),
+      ]);
+      if (disposed) {
+        for (const fn of unlisten) fn?.();
+      } else {
+        for (const fn of unlisten) if (fn) stop.push(fn);
+      }
+    })();
+    return () => {
+      disposed = true;
+      for (const fn of stop) fn();
+    };
+  }, []);
+
   // Names are searched as you type, with a short pause so a 100k index is not
   // queried once per keystroke.
   useEffect(() => {
@@ -415,6 +470,7 @@ export default function App() {
 
   const onImport = async () => {
     setBusy("Importing…");
+    setProgress(null);
     setStatus(null);
     try {
       const imported = await importKmz();
@@ -427,9 +483,11 @@ export default function App() {
         setSelected(imported.dataset_id);
       }
     } catch (e) {
-      setStatus(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      setStatus(message === "cancelled" ? "Import cancelled." : message);
     } finally {
       setBusy(null);
+      setProgress(null);
     }
   };
 
@@ -476,6 +534,7 @@ export default function App() {
   const onExport = async () => {
     if (selected === null) return;
     setBusy("Exporting…");
+    setProgress(null);
     setStatus(null);
     setResult(null);
     try {
@@ -491,6 +550,7 @@ export default function App() {
       setStatus(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
+      setProgress(null);
     }
   };
 
@@ -727,7 +787,37 @@ export default function App() {
           </button>
         </section>
 
-        {busy && <p className="hint">{busy}</p>}
+        {busy && (
+          <section className="progress">
+            <div className="progress-head">
+              <span>{busy}</span>
+              {isDesktop && busy === "Importing…" && (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => void cancelOperation()}
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+            <div
+              className={
+                progressPercent(progress ?? { phase: "", done: 0, total: 0, features: 0 }) === null
+                  ? "bar indeterminate"
+                  : "bar"
+              }
+            >
+              <div
+                className="fill"
+                style={{
+                  width: `${progressPercent(progress ?? { phase: "", done: 0, total: 0, features: 0 }) ?? 30}%`,
+                }}
+              />
+            </div>
+            {progress && <span className="hint">{progressLabel(progress)}</span>}
+          </section>
+        )}
         {status && <p className="status">{status}</p>}
         {result && !result.validation_ok && (
           <ul className="problems">
@@ -738,7 +828,7 @@ export default function App() {
         )}
       </aside>
 
-      <div className="map">
+      <div className={busy ? "map locked" : "map"}>
         <div className="map-canvas" ref={container} />
         {viewInfo?.truncated && (
           <p className="map-note">

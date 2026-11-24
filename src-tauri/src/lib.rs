@@ -2,18 +2,21 @@
 //! behaviour and is tested without a window.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use geopoint_app::area::{Area, ExportMode};
-use geopoint_app::Library;
+use geopoint_app::{ExportPhase, ImportPhase, Library};
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::MapGeometry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     library: Mutex<Library>,
+    /// Set while a cancellable operation runs, so a second command can stop it.
+    cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -62,6 +65,14 @@ struct DatasetDto {
     bounds: Option<(f64, f64, f64, f64)>,
     unsupported: Vec<(String, i64)>,
     archive_bytes: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct ProgressDto {
+    phase: String,
+    done: u64,
+    total: u64,
+    features: usize,
 }
 
 #[derive(Serialize)]
@@ -131,150 +142,243 @@ struct MapViewDto {
     truncated: bool,
 }
 
+/// Import off the main thread, reporting progress and honouring cancel.
 #[tauri::command]
-fn import_kmz(state: State<'_, AppState>, path: String) -> Result<ImportDto, String> {
-    let mut lib = state.library.lock().map_err(err)?;
-    let summary = lib.import(Path::new(&path), None).map_err(err)?;
-    Ok(ImportDto {
-        dataset_id: summary.dataset_id,
-        name: summary.name,
-        features: summary.features,
-        folders: summary.folders,
-        styles: summary.styles,
-        deduplicated: summary.deduplicated,
-        unsupported: summary.unsupported,
+async fn import_kmz(app: AppHandle, path: String) -> Result<ImportDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *state.cancel.lock().map_err(err)? = Some(cancel.clone());
+        let result = {
+            let mut lib = state.library.lock().map_err(err)?;
+            lib.import_with(Path::new(&path), None, &cancel, &mut |p| {
+                let phase = match p.phase {
+                    ImportPhase::Reading => "reading",
+                    ImportPhase::Copying => "copying",
+                    ImportPhase::Indexing => "indexing",
+                    ImportPhase::Verifying => "verifying",
+                };
+                let _ = app.emit(
+                    "import-progress",
+                    ProgressDto {
+                        phase: phase.to_string(),
+                        done: p.done,
+                        total: p.total,
+                        features: p.features,
+                    },
+                );
+            })
+        };
+        *state.cancel.lock().map_err(err)? = None;
+        let summary = result.map_err(err)?;
+        Ok(ImportDto {
+            dataset_id: summary.dataset_id,
+            name: summary.name,
+            features: summary.features,
+            folders: summary.folders,
+            styles: summary.styles,
+            deduplicated: summary.deduplicated,
+            unsupported: summary.unsupported,
+        })
     })
+    .await
+    .map_err(err)?
 }
 
+/// Stop the import that is currently running, if any.
 #[tauri::command]
-fn list_datasets(state: State<'_, AppState>) -> Result<Vec<DatasetDto>, String> {
-    let lib = state.library.lock().map_err(err)?;
-    let datasets = lib.datasets().map_err(err)?;
-    Ok(datasets
-        .into_iter()
-        .map(|d| DatasetDto {
-            id: d.id,
-            name: d.name,
-            features: d.features,
-            folders: d.folders,
-            styles: d.styles,
-            bounds: d.bounds,
-            unsupported: d.unsupported,
-            archive_bytes: d.archive_bytes,
-        })
-        .collect())
+fn cancel_operation(state: State<'_, AppState>) -> bool {
+    match state.cancel.lock() {
+        Ok(slot) => slot
+            .as_ref()
+            .map(|flag| {
+                flag.store(true, Ordering::Relaxed);
+                true
+            })
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+// Every command that touches the library runs on the blocking pool. A long
+// import holds the library lock, and a synchronous command waiting on it would
+// occupy the main thread and freeze the window.
+#[tauri::command]
+async fn list_datasets(app: AppHandle) -> Result<Vec<DatasetDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let datasets = lib.datasets().map_err(err)?;
+        Ok(datasets
+            .into_iter()
+            .map(|d| DatasetDto {
+                id: d.id,
+                name: d.name,
+                features: d.features,
+                folders: d.folders,
+                styles: d.styles,
+                bounds: d.bounds,
+                unsupported: d.unsupported,
+                archive_bytes: d.archive_bytes,
+            })
+            .collect())
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Remove a dataset from the index, optionally with its stored original.
 #[tauri::command]
-fn delete_dataset(
-    state: State<'_, AppState>,
+async fn delete_dataset(
+    app: AppHandle,
     dataset_id: i64,
     delete_original: bool,
 ) -> Result<(), String> {
-    let mut lib = state.library.lock().map_err(err)?;
-    lib.delete_dataset(dataset_id, delete_original).map_err(err)
-}
-
-#[tauri::command]
-fn storage_stats(state: State<'_, AppState>) -> Result<StorageDto, String> {
-    let lib = state.library.lock().map_err(err)?;
-    let s = lib.storage().map_err(err)?;
-    Ok(StorageDto {
-        index_bytes: s.index_bytes,
-        originals_bytes: s.originals_bytes,
-        datasets: s.datasets,
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut lib = state.library.lock().map_err(err)?;
+        lib.delete_dataset(dataset_id, delete_original).map_err(err)
     })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-fn preview_area(
-    state: State<'_, AppState>,
+async fn storage_stats(app: AppHandle) -> Result<StorageDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let s = lib.storage().map_err(err)?;
+        Ok(StorageDto {
+            index_bytes: s.index_bytes,
+            originals_bytes: s.originals_bytes,
+            datasets: s.datasets,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn preview_area(
+    app: AppHandle,
     dataset_id: i64,
     area: AreaDto,
 ) -> Result<PreviewDto, String> {
-    let lib = state.library.lock().map_err(err)?;
-    let preview = lib
-        .preview_area(dataset_id, &area.to_area())
-        .map_err(err)?;
-    Ok(PreviewDto {
-        count: preview.count,
-        sample: preview.sample,
-        unnamed: preview.unnamed,
-        totals: TotalsDto {
-            area_m2: preview.totals.area_m2,
-            length_m: preview.totals.length_m,
-            polygons: preview.totals.polygons,
-            lines: preview.totals.lines,
-            points: preview.totals.points,
-        },
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let preview = lib
+            .preview_area(dataset_id, &area.to_area())
+            .map_err(err)?;
+        Ok(PreviewDto {
+            count: preview.count,
+            sample: preview.sample,
+            unnamed: preview.unnamed,
+            totals: TotalsDto {
+                area_m2: preview.totals.area_m2,
+                length_m: preview.totals.length_m,
+                polygons: preview.totals.polygons,
+                lines: preview.totals.lines,
+                points: preview.totals.points,
+            },
+        })
     })
+    .await
+    .map_err(err)?
 }
 
+/// Export off the main thread, reporting which phase is running.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-fn export_area(
-    state: State<'_, AppState>,
+async fn export_area(
+    app: AppHandle,
     dataset_id: i64,
     area: AreaDto,
     clip: bool,
     output: String,
 ) -> Result<ExportDto, String> {
-    let lib = state.library.lock().map_err(err)?;
-    let mode = if clip {
-        ExportMode::ClipToArea
-    } else {
-        ExportMode::WholeFeatures
-    };
-    let result = lib
-        .export_area(
-            dataset_id,
-            &area.to_area(),
-            mode,
-            Path::new(&output),
-            Some("Exported by GeoPoint".to_string()),
-        )
-        .map_err(err)?;
-    let s = result.summary;
-    Ok(ExportDto {
-        output: s.output.display().to_string(),
-        features: s.features,
-        folders: s.folders,
-        styles: s.styles,
-        resources: s.resources,
-        validation_ok: s.validation_ok,
-        mismatches: s.mismatches,
-        warnings: s.warnings,
-        area_m2: s.totals.area_m2,
-        length_m: s.totals.length_m,
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let mode = if clip {
+            ExportMode::ClipToArea
+        } else {
+            ExportMode::WholeFeatures
+        };
+        let result = lib
+            .export_area_progress(
+                dataset_id,
+                &area.to_area(),
+                mode,
+                Path::new(&output),
+                Some("Exported by GeoPoint".to_string()),
+                &mut |p| {
+                    let phase = match p.phase {
+                        ExportPhase::Selecting => "selecting",
+                        ExportPhase::Writing => "writing",
+                        ExportPhase::Validating => "validating",
+                        ExportPhase::Done => "done",
+                    };
+                    let _ = app.emit(
+                        "export-progress",
+                        ProgressDto {
+                            phase: phase.to_string(),
+                            done: 0,
+                            total: 0,
+                            features: 0,
+                        },
+                    );
+                },
+            )
+            .map_err(err)?;
+        let s = result.summary;
+        Ok(ExportDto {
+            output: s.output.display().to_string(),
+            features: s.features,
+            folders: s.folders,
+            styles: s.styles,
+            resources: s.resources,
+            validation_ok: s.validation_ok,
+            mismatches: s.mismatches,
+            warnings: s.warnings,
+            area_m2: s.totals.area_m2,
+            length_m: s.totals.length_m,
+        })
     })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
-fn search_features(
-    state: State<'_, AppState>,
+async fn search_features(
+    app: AppHandle,
     dataset_id: i64,
     query: String,
     limit: usize,
 ) -> Result<Vec<SearchHitDto>, String> {
-    let lib = state.library.lock().map_err(err)?;
-    let hits = lib.search(dataset_id, &query, limit).map_err(err)?;
-    Ok(hits
-        .into_iter()
-        .map(|h| SearchHitDto {
-            id: h.id,
-            name: h.name,
-            folder: h.folder,
-            lon: h.lon,
-            lat: h.lat,
-        })
-        .collect())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let hits = lib.search(dataset_id, &query, limit).map_err(err)?;
+        Ok(hits
+            .into_iter()
+            .map(|h| SearchHitDto {
+                id: h.id,
+                name: h.name,
+                folder: h.folder,
+                lon: h.lon,
+                lat: h.lat,
+            })
+            .collect())
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn map_shapes(
-    state: State<'_, AppState>,
+async fn map_shapes(
+    app: AppHandle,
     dataset_id: i64,
     min_lon: f64,
     min_lat: f64,
@@ -282,10 +386,12 @@ fn map_shapes(
     max_lat: f64,
     zoom: f64,
 ) -> Result<MapViewDto, String> {
-    let lib = state.library.lock().map_err(err)?;
-    let view = lib
-        .map_shapes_at_zoom(dataset_id, (min_lon, min_lat, max_lon, max_lat), zoom)
-        .map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let view = lib
+            .map_shapes_at_zoom(dataset_id, (min_lon, min_lat, max_lon, max_lat), zoom)
+            .map_err(err)?;
 
     // One Feature per part so MapLibre can style polygons, lines and points
     // with three filters instead of understanding GeometryCollection.
@@ -315,12 +421,15 @@ fn map_shapes(
         }
     }
 
-    Ok(MapViewDto {
-        collection: json!({ "type": "FeatureCollection", "features": features }),
-        matched: view.matched,
-        returned: view.shapes.len(),
-        truncated: view.truncated(),
+        Ok(MapViewDto {
+            collection: json!({ "type": "FeatureCollection", "features": features }),
+            matched: view.matched,
+            returned: view.shapes.len(),
+            truncated: view.truncated(),
+        })
     })
+    .await
+    .map_err(err)?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -336,6 +445,7 @@ pub fn run() {
             let library = Library::open(&root)?;
             app.manage(AppState {
                 library: Mutex::new(library),
+                cancel: Mutex::new(None),
             });
             Ok(())
         })
@@ -347,7 +457,8 @@ pub fn run() {
             map_shapes,
             search_features,
             delete_dataset,
-            storage_stats
+            storage_stats,
+            cancel_operation
         ])
         .run(tauri::generate_context!())
         .expect("error while running GeoPoint");

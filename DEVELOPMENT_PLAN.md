@@ -1135,3 +1135,43 @@ cross-platform free-space reporting.
 Not verified here: `src-tauri` remains uncompiled on this VM (no GTK), so the one-line hook
 installation is unbuilt; the free-space figure is the library volume only, so a custom export path on a
 different disk is still unchecked. The UI was not exercised.
+
+### 2026-11-24 (long operations) — the window stays alive, progress is visible, import can be cancelled
+
+The last Phase 1 P0: a 500 MB import used to run on the main thread with no feedback and no way out.
+
+* **Every library command is async.** `import_kmz`, `export_area`, `list_datasets`, `preview_area`,
+  `map_shapes`, `search_features`, `delete_dataset` and `storage_stats` all run on the blocking pool via
+  `spawn_blocking`. A long import holds the library lock; the formerly synchronous queries would have
+  waited on it from the main thread and frozen the window. The map is also made non-interactive while
+  busy, so panning cannot queue a pile of queries behind the lock.
+* **The parser reports progress.** `geopoint_core::ingest::IngestObserver` receives the running feature
+  count and byte offset every 250 features, and a final update at the end. It can also cancel; the parser
+  checks every 1024 XML events and the caller rolls the partial dataset back, so a cancelled import
+  leaves no rows.
+* **Import progress has real phases and bytes.** `Library::import_with` reports reading (hash, with
+  progress), copying (1 MB chunks, cancellable), indexing (features + parser offset), and verifying (the
+  stored copy's hash). A cancel during copying deletes the `.part` file after closing its handle — on
+  Windows the file cannot be removed while open. The shell emits `import-progress` events and exposes
+  `cancel_operation`.
+* **Export reports phases without pretending to know the percentage.**
+  `export_area_progress` emits selecting → writing → validating → done, so the long validation re-import
+  reads as progress rather than a hang. Export is not cancellable mid-write.
+* **The UI shows it.** A determinate bar with phase text ("12,400 features indexed · 240.1 MB of 500 MB
+  read"), an indeterminate bar for phases without a byte total, a Cancel button during import, and a
+  disabled-state map while an operation runs.
+
+Tests: `cargo test --workspace` **163 passed** (was 158). Core: progress counts grow and end at the
+total; a mid-parse cancellation returns `Cancelled`, rolls the dataset back and leaves no decoded KML.
+App: import phase order plus exact feature count; a pre-cancelled import leaves no dataset, original or
+scratch; export emits selecting/writing/validating/done and writes the file. `npm run build`, clippy
+`-D warnings`, `fmt --check` and the Windows-target shell check all pass.
+
+Verification note: the Tauri shell can now be type-checked on this Linux VM with
+`cargo check --target x86_64-pc-windows-gnu`, using zig's C compiler/linker through
+`~/.local/bin/x86_64-w64-mingw32-{gcc,ar}` and a stub `windres` (resources are only needed at link
+time). This proves the commands compile for Windows; it does not run or link the app.
+
+Not verified here: no Windows run, so the event plumbing and progress bar have never been seen live; the
+500 MB timing and responsiveness numbers are still unmeasured; cancellation is not available during
+export or during validation.

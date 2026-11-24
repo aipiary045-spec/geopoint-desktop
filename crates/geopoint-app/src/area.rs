@@ -13,7 +13,7 @@ use geopoint_core::measure::Totals;
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::DatasetId;
 
-use crate::{ExportSummary, Library, LibraryError};
+use crate::{ExportPhase, ExportProgress, ExportSummary, Library, LibraryError};
 
 /// The area the user picked.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +90,22 @@ impl Library {
         output: &Path,
         provenance: Option<String>,
     ) -> Result<AreaExport, AreaError> {
+        self.export_area_progress(dataset_id, area, mode, output, provenance, &mut |_| {})
+    }
+
+    /// Same journey, reporting each phase so the window can show progress.
+    pub fn export_area_progress(
+        &self,
+        dataset_id: DatasetId,
+        area: &Area,
+        mode: ExportMode,
+        output: &Path,
+        provenance: Option<String>,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<AreaExport, AreaError> {
+        progress(ExportProgress {
+            phase: ExportPhase::Selecting,
+        });
         let ids = match area {
             Area::Circle(circle) => self.select_circle(dataset_id, circle, usize::MAX)?,
             Area::Polygon(ring) => self.select_polygon(dataset_id, ring, usize::MAX)?,
@@ -106,8 +122,14 @@ impl Library {
             }),
         };
 
-        let summary =
-            self.export_with_clip(dataset_id, Some(ids.clone()), output, provenance, clip)?;
+        let summary = self.export_with_clip_progress(
+            dataset_id,
+            Some(ids.clone()),
+            output,
+            provenance,
+            clip,
+            progress,
+        )?;
         Ok(AreaExport {
             selected: ids.len(),
             mode,

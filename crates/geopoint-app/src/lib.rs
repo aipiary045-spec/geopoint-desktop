@@ -24,10 +24,11 @@ pub mod view;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use geopoint_core::clip::ClipRegion;
 use geopoint_core::export::{export_dataset, DatasetExportOptions, ExportError};
-use geopoint_core::ingest::{ingest, IngestError};
+use geopoint_core::ingest::{ingest_with, IngestError, IngestObserver};
 use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::measure::Totals;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
@@ -61,6 +62,41 @@ pub enum LibraryError {
         "not enough free disk space: this needs about {needed_mb} MB, but only {free_mb} MB is free"
     )]
     InsufficientSpace { needed_mb: u64, free_mb: u64 },
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// Which part of an import is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportPhase {
+    Reading,
+    Copying,
+    Indexing,
+    Verifying,
+}
+
+/// One progress update. `done`/`total` are bytes; `features` is the count
+/// written to the index so far, which is the useful number while indexing.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportProgress {
+    pub phase: ImportPhase,
+    pub done: u64,
+    pub total: u64,
+    pub features: usize,
+}
+
+/// Which part of an export is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportPhase {
+    Selecting,
+    Writing,
+    Validating,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExportProgress {
+    pub phase: ExportPhase,
 }
 
 /// Bytes to reserve before indexing a source of `source_bytes`.
@@ -182,18 +218,62 @@ impl Library {
         source: &Path,
         name: Option<&str>,
     ) -> Result<ImportSummary, LibraryError> {
+        self.import_with(source, name, &AtomicBool::new(false), &mut |_| {})
+    }
+
+    /// Import while reporting progress and honouring cancellation.
+    ///
+    /// `cancel` is checked between stages and every 1024 XML events. A
+    /// cancelled import rolls its partial index back, so retrying is clean.
+    pub fn import_with(
+        &mut self,
+        source: &Path,
+        name: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<ImportSummary, LibraryError> {
         if !source.is_file() {
             return Err(LibraryError::NotAFile(source.to_path_buf()));
         }
-        let sha = hash_file(source)?;
+        let total = std::fs::metadata(source)?.len();
+        progress(ImportProgress {
+            phase: ImportPhase::Reading,
+            done: 0,
+            total,
+            features: 0,
+        });
+        let sha = hash_file_progress(source, &mut |done| {
+            progress(ImportProgress {
+                phase: ImportPhase::Reading,
+                done,
+                total,
+                features: 0,
+            })
+        })?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(LibraryError::Cancelled);
+        }
 
         // Same bytes already indexed: reuse the dataset, but make sure the
         // stored original is still present.
         if let Some((dataset_id, existing_name, features)) = self.store.dataset_by_sha(&sha)? {
             let stored = self.original_path(&sha, source);
             if !stored.is_file() {
-                self.copy_in(source, &stored)?;
+                self.copy_in_with(source, &stored, Some(cancel), &mut |done| {
+                    progress(ImportProgress {
+                        phase: ImportPhase::Copying,
+                        done,
+                        total,
+                        features: 0,
+                    })
+                })?;
             }
+            progress(ImportProgress {
+                phase: ImportPhase::Verifying,
+                done: total,
+                total,
+                features: features as usize,
+            });
             return Ok(ImportSummary {
                 dataset_id,
                 name: existing_name,
@@ -215,7 +295,14 @@ impl Library {
 
         let stored = self.original_path(&sha, source);
         if !stored.is_file() {
-            self.copy_in(source, &stored)?;
+            self.copy_in_with(source, &stored, Some(cancel), &mut |done| {
+                progress(ImportProgress {
+                    phase: ImportPhase::Copying,
+                    done,
+                    total,
+                    features: 0,
+                })
+            })?;
         }
         // The copy is now the source of truth: index that, never the user's file.
         let name = name.map(|n| n.to_string()).unwrap_or_else(|| {
@@ -225,18 +312,43 @@ impl Library {
                 .unwrap_or_else(|| "Imported dataset".to_string())
         });
         let scratch = self.root.join("scratch");
-        let report = ingest(
+        progress(ImportProgress {
+            phase: ImportPhase::Indexing,
+            done: 0,
+            total,
+            features: 0,
+        });
+        let mut observer = ImportObserver {
+            cancel,
+            progress,
+            total,
+        };
+        let report = ingest_with(
             &stored,
             &mut self.store,
             &scratch,
             &name,
             &ArchiveLimits::default(),
+            &mut observer,
         )?;
         self.store.set_archive_sha(report.dataset_id, &sha)?;
         self.clean_scratch()?;
 
         // Integrity check: the stored copy must still hash to what we recorded.
-        let stored_sha = hash_file(&stored)?;
+        progress(ImportProgress {
+            phase: ImportPhase::Verifying,
+            done: 0,
+            total,
+            features: report.features,
+        });
+        let stored_sha = hash_file_progress(&stored, &mut |done| {
+            progress(ImportProgress {
+                phase: ImportPhase::Verifying,
+                done,
+                total,
+                features: report.features,
+            })
+        })?;
         if stored_sha != sha {
             return Err(LibraryError::Io(std::io::Error::other(
                 "stored original changed while importing",
@@ -427,6 +539,29 @@ impl Library {
         provenance: Option<String>,
         clip: Option<ClipRegion>,
     ) -> Result<ExportSummary, LibraryError> {
+        self.export_with_clip_progress(
+            dataset_id,
+            feature_ids,
+            output,
+            provenance,
+            clip,
+            &mut |_| {},
+        )
+    }
+
+    /// Export while reporting which phase is running.
+    ///
+    /// Export cannot be interrupted mid-write, but the phases tell the UI that
+    /// the long validation re-import is progress rather than a hang.
+    pub fn export_with_clip_progress(
+        &self,
+        dataset_id: DatasetId,
+        feature_ids: Option<Vec<FeatureId>>,
+        output: &Path,
+        provenance: Option<String>,
+        clip: Option<ClipRegion>,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<ExportSummary, LibraryError> {
         let sha = self
             .store
             .dataset_sha(dataset_id)?
@@ -435,6 +570,9 @@ impl Library {
             .find_original(&sha)
             .ok_or(LibraryError::MissingOriginal(dataset_id))?;
 
+        progress(ExportProgress {
+            phase: ExportPhase::Writing,
+        });
         let report = export_dataset(
             &self.store,
             dataset_id,
@@ -448,6 +586,9 @@ impl Library {
             },
         )?;
 
+        progress(ExportProgress {
+            phase: ExportPhase::Validating,
+        });
         let scratch = self.root.join("scratch").join("verify");
         let validation = match &clip {
             Some(region) => {
@@ -468,6 +609,9 @@ impl Library {
         // validation itself failed.
         self.clean_scratch()?;
         let validation = validation?;
+        progress(ExportProgress {
+            phase: ExportPhase::Done,
+        });
 
         Ok(ExportSummary {
             output: output.to_path_buf(),
@@ -482,18 +626,45 @@ impl Library {
         })
     }
 
-    fn copy_in(&self, source: &Path, dest: &Path) -> Result<(), LibraryError> {
+    fn copy_in_with(
+        &self,
+        source: &Path,
+        dest: &Path,
+        cancel: Option<&AtomicBool>,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<(), LibraryError> {
         // Write to a temporary name first so an interrupted copy can never look
         // like a complete original.
         let tmp = dest.with_extension("part");
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let mut cancelled = false;
         {
             let mut input = BufReader::new(File::open(source)?);
             let mut out = File::create(&tmp)?;
-            std::io::copy(&mut input, &mut out)?;
+            let mut buf = vec![0u8; 1 << 20];
+            let mut done = 0u64;
+            loop {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    cancelled = true;
+                    break;
+                }
+                let n = input.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])?;
+                done += n as u64;
+                progress(done);
+            }
             out.sync_all()?;
+            // Handles close here, before the partial file is removed: Windows
+            // refuses to delete an open file.
+        }
+        if cancelled {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(LibraryError::Cancelled);
         }
         std::fs::rename(&tmp, dest)?;
         Ok(())
@@ -529,17 +700,49 @@ impl Library {
 
 /// SHA-256 of a file, streamed so large archives never sit in memory.
 pub fn hash_file(path: &Path) -> Result<String, std::io::Error> {
+    hash_file_progress(path, &mut |_| {})
+}
+
+fn hash_file_progress(
+    path: &Path,
+    progress: &mut dyn FnMut(u64),
+) -> Result<String, std::io::Error> {
     let mut file = BufReader::new(File::open(path)?);
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
+    let mut done = 0u64;
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        done += n as u64;
+        progress(done);
     }
     Ok(hex(&hasher.finalize()))
+}
+
+/// Forwards parser progress and cancellation into an import callback.
+struct ImportObserver<'a> {
+    cancel: &'a AtomicBool,
+    progress: &'a mut dyn FnMut(ImportProgress),
+    total: u64,
+}
+
+impl IngestObserver for ImportObserver<'_> {
+    fn progress(&mut self, features: usize, bytes: u64, _total_bytes: u64) {
+        (self.progress)(ImportProgress {
+            phase: ImportPhase::Indexing,
+            done: bytes,
+            total: self.total,
+            features,
+        });
+    }
+
+    fn cancelled(&mut self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
