@@ -1198,3 +1198,21 @@ export or during validation.
 
 Checks: `cargo test --workspace` **163 passed**, `npm run build`, clippy `-D warnings`, `fmt --check`
 and the Windows-target shell check all pass. Still not viewed in a running window.
+
+### 2026-11-24 (Windows build) — a portable Windows exe now exists
+
+The goal is a working Windows build before any further polish. This adds `scripts/build-windows.sh`,
+which cross-builds `x86_64-pc-windows-gnu` from Linux without root and packages
+`artifacts/GeoPoint-windows-x64.zip` (`GeoPoint.exe`, `WebView2Loader.dll`, `START-HERE.txt`).
+
+* Toolchain: Ubuntu's packaging is extracted with `dpkg-deb` into `~/.local/cross` (mingw-w64 GCC 13
+  posix, binutils, headers); no root needed. The script recreates this when missing.
+* Two cross-build gaps are handled in the script: `webview2-com-sys` only ships MSVC import libraries,
+  so a GNU import lib is generated from the loader DLL's five exports with `dlltool`; and BFD ld
+  auto-exports every symbol for `-shared`, overflowing the ordinal field on the Rust cdylib, so shared
+  links pass `--exclude-all-symbols` (that DLL is never shipped).
+* The release exe (5.9 MB) is a 64-bit **GUI** PE with an `.rsrc` section; its imports are Windows system
+  DLLs plus the bundled `WebView2Loader.dll`. Frontend assets are embedded from `dist/`.
+* Still unproven: the exe has **never been executed** — this VM has no Windows and no Wine. Installer
+  and MSI/NSIS bundling, code signing, WebView2 absence, and real-KMZ behaviour all wait on a Windows
+  run. Crash reports go to `%APPDATA%\\com.geopoint.desktop\\logs`.
