@@ -34,6 +34,7 @@ Date of record: 2026-11-24 (Phase 0).
 | ADR-020 | Standalone policy: drop `NetworkLink`, retain-and-flag external/`file://` references, report everything | Accepted |
 | ADR-021 | Clipping is an opt-in export mode with its own precision and tagging rules; stored data never changes | Accepted |
 | ADR-022 | Validate every export by re-importing it through the real pipeline and structurally diffing | Accepted |
+| ADR-023 | Record sibling order and document-level elements as positions in the index, so export can restore them | Accepted |
 
 ---
 
@@ -619,3 +620,31 @@ the exact boundary where the product's promise lives).
    results; decide whether "dataset" is a column or a grouping.
 5. **Fixture corpus (Phase 2).** We need legal, representative KMZ samples — including a genuinely large
    one — supplied by the user, plus synthetic generators for the 100/250/500 MB targets.
+
+## ADR-023 — Preserve sibling order and document-level elements in the index
+
+**Context.** The first database-backed writer rebuilt a document from tables that recorded
+containment but not order: folders came out sorted by id, placemarks followed every subfolder, and
+folder metadata was concatenated at the top of its folder. Document-level elements GeoPoint does not
+model (`GroundOverlay`, `ScreenOverlay`, `NetworkLink`, `LookAt`, vendor elements) were not stored
+at all, so exporting from the index silently dropped them. Both break the rule that geographic
+information is never silently discarded.
+
+**Decision.** The index records structure as positions, not just containment. Every direct child of
+a container takes the next value from that container's counter: folders and features store it in a
+`position` column, folder metadata elements become rows in `folder_item(folder_id, position, xml)`,
+and document-level elements become rows in `document_item(dataset_id, position, xml)`. Export merges
+the three streams per container and sorts by `(position, kind)`, so folders, placemarks and metadata
+interleave exactly as they did in the source. Styles, `name` and `description` stay writer-owned,
+because the writer rewrites them for the exported document.
+
+**Consequences.** Document order survives a full round trip, and elements the application does not
+understand survive too, stored and re-emitted as opaque markup — the same principle already applied
+to features. The cost is two tables and one integer column; ingest increments a counter per direct
+child, which is invisible against parse time. `validate_dataset_export` now also compares the
+document-level element sequence and each folder's metadata sequence, so a regression fails a test
+rather than surfacing in Google Earth.
+
+**Self-closing elements.** An element written in empty form (`<Style id="x"/>`, `<Placemark/>`)
+produces no `Start`/`End` pair. The ingester handles `Empty` events explicitly, so these are stored
+and re-emitted like any other element; tests cover an empty style and an empty placemark.

@@ -150,7 +150,12 @@ fn folder_metadata_and_namespaces_are_captured() {
         .expect("North folder row");
     assert_eq!(north.path, "North");
     assert_eq!(north.description.as_deref(), Some("Northern district"));
-    let meta = north.meta_xml.clone().unwrap_or_default();
+    let items = i.store.folder_items(1).unwrap();
+    let meta: String = items
+        .iter()
+        .filter(|(id, _, _)| *id == north.id)
+        .map(|(_, _, xml)| xml.as_str())
+        .collect();
     assert!(meta.contains("<name>North</name>"), "{meta}");
     assert!(
         meta.contains("<description>Northern district</description>"),

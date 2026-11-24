@@ -103,6 +103,7 @@ mod db_validate {
     use crate::ingest::ingest;
     use crate::kmz::ArchiveLimits;
     use crate::store::{DatasetId, Store};
+    use std::collections::{HashMap, HashSet};
     use std::path::Path;
 
     #[derive(Debug, thiserror::Error)]
@@ -175,6 +176,51 @@ mod db_validate {
             if a.raw_xml != b.raw_xml {
                 mismatches.push(format!("{label}: stored markup changed"));
             }
+        }
+
+        // Document-level elements must survive, in the same order.
+        let a_docs: Vec<String> = source
+            .document_items(dataset_id)?
+            .into_iter()
+            .map(|(_, x)| x)
+            .collect();
+        let b_docs: Vec<String> = fresh
+            .document_items(ingested.dataset_id)?
+            .into_iter()
+            .map(|(_, x)| x)
+            .collect();
+        if a_docs != b_docs {
+            mismatches.push(format!(
+                "document-level elements differ ({} vs {})",
+                a_docs.len(),
+                b_docs.len()
+            ));
+        }
+
+        // Folder metadata must return in the same order, for the folders the
+        // export actually kept.
+        let src_paths: HashMap<i64, String> = source
+            .folder_rows(dataset_id)?
+            .into_iter()
+            .map(|f| (f.id, f.path))
+            .collect();
+        let new_rows = fresh.folder_rows(ingested.dataset_id)?;
+        let kept: HashSet<String> = new_rows.iter().map(|f| f.path.clone()).collect();
+        let new_paths: HashMap<i64, String> =
+            new_rows.into_iter().map(|f| (f.id, f.path)).collect();
+        let a_items: Vec<(String, String)> = source
+            .folder_items(dataset_id)?
+            .into_iter()
+            .filter_map(|(id, _, xml)| src_paths.get(&id).map(|p| (p.clone(), xml)))
+            .filter(|(p, _)| kept.contains(p))
+            .collect();
+        let b_items: Vec<(String, String)> = fresh
+            .folder_items(ingested.dataset_id)?
+            .into_iter()
+            .filter_map(|(id, _, xml)| new_paths.get(&id).map(|p| (p.clone(), xml)))
+            .collect();
+        if a_items != b_items {
+            mismatches.push("folder metadata order differs".to_string());
         }
 
         Ok(ValidationReport {

@@ -546,14 +546,32 @@ archive). `clippy -D warnings` and `fmt --check` clean.
 Round-trip size is within 234 bytes of the original archive, and re-import matches on every compared
 property — the strongest evidence so far that the lossless claim actually holds.
 
-**Known gaps in the database path.** The tree path still covers the first two:
+### 2026-11-24 (schema v3) — sibling order and document-level elements
 
-1. Document-level non-style elements — `GroundOverlay`, `ScreenOverlay`, `NetworkLink`, `LookAt`,
-   custom vendor elements — are not captured by ingest and are therefore absent from DB exports.
-2. Sibling order: within a folder, placemarks are emitted after subfolders instead of interleaved
-   in their original positions.
-3. Resources are path-preserving only; relocation is not implemented, and a missing resource is a
+Both gaps above are closed. The index now records each container child's position: folders and
+features carry a `position` column, folder metadata lives in `folder_item(folder_id, position, xml)`,
+and document-level elements (`GroundOverlay`, `ScreenOverlay`, `NetworkLink`, `LookAt`, vendor
+elements) live in `document_item(dataset_id, position, xml)`. Export merges the three streams per
+container, so folders, placemarks and metadata come back interleaved exactly as in the source, and
+elements GeoPoint does not understand are carried across as opaque markup. Validation now also
+compares the document-level sequence and each folder's metadata sequence (ADR-023).
+
+**Tests:** 43 pass, clippy and fmt clean. Re-measured on the 100k fixture: export of the whole
+dataset 1.08 s, 1,100 folders, output 3,081,886 B and byte-identical to the earlier run; subset of
+500 features 15 ms with 6 folders kept (the selection's ancestors only); validation of both passes.
+
+A benchmark caught a real bug here: features were briefly sorted by `position`, which is
+per-container, so a limited export picked one feature from each of 500 folders instead of 500
+consecutive features. `position` now orders siblings within a container only; document order comes
+from insertion order.
+
+**Remaining gap.**
+
+1. Resources are path-preserving only; relocation is not implemented, and a missing resource is a
    warning rather than an error.
+
+Self-closing elements are captured too: the ingester handles empty XML events, so `<Style id="x"/>`
+and `<Placemark/>` survive import and export.
 
 **Next (in order)**
 

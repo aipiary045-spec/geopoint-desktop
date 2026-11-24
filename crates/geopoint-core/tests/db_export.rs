@@ -17,12 +17,24 @@ const KML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
   <Document>
     <name>Parcels</name>
     <Schema id="schema1" name="Parcel"><SimpleField name="owner" type="string"/></Schema>
+    <Style id="plain"/>
     <Style id="shared"><IconStyle><Icon><href>files/icon.png</href></Icon></IconStyle></Style>
     <StyleMap id="map1"><Pair><key>normal</key><styleUrl>#shared</styleUrl></Pair></StyleMap>
+    <GroundOverlay>
+      <name>Overlay</name>
+      <Icon><href>files/icon.png</href></Icon>
+      <LatLonBox><north>54</north><south>53</south><east>0</east><west>-2</west></LatLonBox>
+    </GroundOverlay>
+    <NetworkLink><name>Feed</name><Link><href>http://example.com/x.kml</href></Link></NetworkLink>
     <Folder>
       <name>North</name>
       <description>Northern district</description>
       <visibility>1</visibility>
+      <Placemark id="e"/>
+      <Placemark id="d">
+        <name>Point D</name>
+        <Point><coordinates>9.0,19.0,0</coordinates></Point>
+      </Placemark>
       <Folder>
         <name>Inner</name>
         <Placemark id="a">
@@ -107,9 +119,9 @@ fn exports_whole_dataset_with_resources_and_validates() {
     )
     .unwrap();
 
-    assert_eq!(report.features, 3);
+    assert_eq!(report.features, 5);
     assert_eq!(report.folders, 2);
-    assert_eq!(report.styles, 3);
+    assert_eq!(report.styles, 4);
     assert_eq!(report.resources.len(), 1);
     assert_eq!(report.resources[0].output_entry, "files/icon.png");
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
@@ -130,13 +142,36 @@ fn exports_whole_dataset_with_resources_and_validates() {
     assert!(xml.contains("xmlns:gx="));
     assert!(xml.contains("Made by GeoPoint"));
 
+    // Document-level elements GeoPoint does not model are carried across.
+    assert!(xml.contains("<GroundOverlay>"), "overlay lost");
+    assert!(xml.contains("<NetworkLink>"), "network link lost");
+    // Self-closing elements must survive too.
+    assert!(xml.contains(r#"<Style id="plain"/>"#), "empty style lost");
+    assert!(
+        xml.contains(r#"<Placemark id="e"/>"#),
+        "empty placemark lost"
+    );
+
+    // Siblings keep their original order: the placemark that came before the
+    // Inner folder is still before it, and Point B still follows it.
+    let pos = |needle: &str| {
+        xml.find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}"))
+    };
+    assert!(pos("Point D") < pos("<name>Inner</name>"), "order lost");
+    assert!(pos("<name>Inner</name>") < pos("Point B"), "order lost");
+    assert!(
+        pos("GroundOverlay") < pos("<name>North</name>"),
+        "document order lost"
+    );
+
     // Original bytes untouched.
     assert_eq!(std::fs::read(&case.source).unwrap(), before);
 
     let v = validate_dataset_export(&case.store, 1, &out, &case.dir.path().join("verify"), None)
         .unwrap();
     assert!(v.ok, "{:?}", v.mismatches);
-    assert_eq!(v.exported_features, 3);
+    assert_eq!(v.exported_features, 5);
 }
 
 #[test]

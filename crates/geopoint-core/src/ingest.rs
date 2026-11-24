@@ -89,15 +89,17 @@ impl Pending {
     }
 }
 
-/// An open `<Folder>`, with the row already inserted so children can point at
-/// it before its own metadata has been read.
-struct FolderFrame {
-    row_id: i64,
+/// An open container: the `<Document>` or a `<Folder>`.
+///
+/// The row is inserted as soon as the folder opens, so children can point at
+/// it before its own name and metadata have been read. `next_pos` numbers the
+/// direct children in document order, which is what lets export put folders,
+/// placemarks and metadata back in their original sequence.
+struct ContainerFrame {
+    folder_row: Option<i64>,
+    next_pos: i64,
     name: String,
     description: String,
-    /// Raw markup of every non-container child (name, description, Region,
-    /// visibility, ...), in document order.
-    meta: Vec<String>,
 }
 
 struct Capture {
@@ -170,9 +172,10 @@ fn split_qname(qname: &str) -> (String, String) {
     }
 }
 
-fn path_of(frames: &[FolderFrame], own: Option<&str>) -> Vec<String> {
+fn path_of(frames: &[ContainerFrame], own: Option<&str>) -> Vec<String> {
     let mut v: Vec<String> = frames
         .iter()
+        .filter(|f| f.folder_row.is_some())
         .map(|f| f.name.clone())
         .filter(|n| !n.is_empty())
         .collect();
@@ -226,7 +229,8 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     // Start offset of each open element, so an End event can recover the whole
     // element span (buffer_position at End points at the closing tag).
     let mut elem_starts: Vec<usize> = Vec::new();
-    let mut folders: Vec<FolderFrame> = Vec::new();
+    let mut containers: Vec<ContainerFrame> = Vec::new();
+    let mut elem_pos: Vec<Option<i64>> = Vec::new();
     let mut cap: Option<Capture> = None;
     let mut pending: Option<(Pending, usize)> = None;
     let mut pending_attr: Option<String> = None;
@@ -266,6 +270,10 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     }
                 }
 
+                // Number direct children of a container so sibling order
+                // survives into the index.
+                let child_pos = next_child_pos(&stack, &mut containers);
+
                 let kind = match local.as_str() {
                     "kml" => Kind::Kml,
                     "Document" => Kind::Document,
@@ -275,16 +283,28 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                 };
 
                 if kind == Kind::Folder {
-                    let parent = folders.last().map(|f| f.row_id);
-                    let row_id =
-                        store.insert_folder(dataset_id, parent, "", "", None, Some(raw_start))?;
-                    folders.push(FolderFrame {
-                        row_id,
+                    let parent = containers.last().and_then(|f| f.folder_row);
+                    let row_id = store.insert_folder(
+                        dataset_id,
+                        parent,
+                        Some(raw_start),
+                        child_pos.unwrap_or(0),
+                    )?;
+                    containers.push(ContainerFrame {
+                        folder_row: Some(row_id),
+                        next_pos: 0,
                         name: String::new(),
                         description: String::new(),
-                        meta: Vec::new(),
                     });
                     report.folders += 1;
+                } else if kind == Kind::Document {
+                    // Positions for document-level children need an owner too.
+                    containers.push(ContainerFrame {
+                        folder_row: None,
+                        next_pos: 0,
+                        name: String::new(),
+                        description: String::new(),
+                    });
                 }
 
                 if kind == Kind::Placemark {
@@ -364,8 +384,86 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
 
                 stack.push(kind);
                 elem_starts.push(before);
+                elem_pos.push(child_pos);
             }
-            Ok(Event::Empty(_)) => {}
+            Ok(Event::Empty(e)) => {
+                // Self-closing elements never produce an End event, so they are
+                // captured here: otherwise `<Style id="x"/>` or `<Placemark/>`
+                // would vanish from the export.
+                let qname = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let (_, local) = split_qname(&qname);
+                let raw = &text[before..after];
+
+                if let Some((p, depth)) = pending {
+                    if depth == stack.len() + 1 {
+                        pending = None;
+                        flush(
+                            p,
+                            String::new(),
+                            stack.last().copied(),
+                            &mut containers,
+                            &mut cap,
+                            &ring_role,
+                            (&data_key, &pending_attr),
+                        );
+                    }
+                }
+
+                let pos = next_child_pos(&stack, &mut containers);
+                match local.as_str() {
+                    "Style" | "StyleMap" | "Schema" if cap.is_none() && style_open.is_none() => {
+                        if let Some(id) = e
+                            .attributes()
+                            .flatten()
+                            .find(|a| a.key.as_ref() == b"id")
+                            .and_then(|a| a.unescape_value().ok())
+                        {
+                            styles.push((id.into_owned(), local.clone(), raw.to_string()));
+                        }
+                    }
+                    "Placemark" => {
+                        let id = e
+                            .attributes()
+                            .flatten()
+                            .find(|a| a.key.as_ref() == b"id")
+                            .and_then(|a| a.unescape_value().ok())
+                            .map(|v| v.into_owned());
+                        let path = path_of(&containers, None);
+                        let feature = finalise(Capture::new(before, id), path);
+                        let folder_id = containers.last().and_then(|f| f.folder_row);
+                        store.insert_feature_row(
+                            dataset_id,
+                            folder_id,
+                            &feature,
+                            pos.unwrap_or(0),
+                            raw,
+                        )?;
+                        report.features += 1;
+                    }
+                    "Folder" => {
+                        let parent = containers.last().and_then(|f| f.folder_row);
+                        let path = path_of(&containers, None).join(" / ");
+                        let row_id =
+                            store.insert_folder(dataset_id, parent, Some(raw), pos.unwrap_or(0))?;
+                        store.update_folder_meta(row_id, "", "", &path)?;
+                        report.folders += 1;
+                    }
+                    "Document" | "kml" => {}
+                    _ => {
+                        if let (Some(p), Some(frame)) = (pos, containers.last()) {
+                            match frame.folder_row {
+                                Some(folder_id) => store.insert_folder_item(folder_id, p, raw)?,
+                                None => {
+                                    let skip = matches!(local.as_str(), "name" | "description");
+                                    if !skip {
+                                        store.insert_document_item(dataset_id, p, raw)?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Ok(Event::Text(e)) => {
                 if pending.is_some() {
                     // No trimming: quick-xml may split text around entity
@@ -391,7 +489,12 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                 let (_, closed_local) = split_qname(&closed_qname);
                 let closed_kind = stack.pop();
                 let open_at = elem_starts.pop().unwrap_or(before);
+                let closed_pos = elem_pos.pop().flatten();
                 let parent = stack.last().copied();
+                let is_container = matches!(
+                    closed_kind,
+                    Some(Kind::Document) | Some(Kind::Folder) | Some(Kind::Placemark)
+                );
 
                 if let Some((p, depth)) = pending {
                     if depth == stack.len() + 1 {
@@ -400,7 +503,7 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                             p,
                             buf_text.trim().to_string(),
                             parent,
-                            &mut folders,
+                            &mut containers,
                             &mut cap,
                             &ring_role,
                             (&data_key, &pending_attr),
@@ -423,42 +526,65 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     data_key = None;
                 }
 
-                // Folder-level metadata (name, description, Region, ...) is
-                // kept verbatim for the export to re-emit. Containers are
-                // excluded: their contents are stored, not their wrapper.
-                if parent == Some(Kind::Folder)
-                    && !matches!(
-                        closed_kind,
-                        Some(Kind::Placemark) | Some(Kind::Folder) | Some(Kind::Document)
-                    )
-                {
-                    if let Some(frame) = folders.last_mut() {
-                        frame.meta.push(text[open_at..after].to_string());
+                // Non-container children are kept verbatim, at their original
+                // offset, so export can interleave them with folders and
+                // placemarks. The document's own name, description and styles
+                // are emitted separately, so they are not duplicated here.
+                if !is_container {
+                    if let (Some(pos), Some(frame)) = (closed_pos, containers.last()) {
+                        match frame.folder_row {
+                            Some(folder_id) => {
+                                store.insert_folder_item(folder_id, pos, &text[open_at..after])?;
+                            }
+                            None => {
+                                let skip = matches!(
+                                    closed_local.as_str(),
+                                    "name" | "description" | "Style" | "StyleMap" | "Schema"
+                                );
+                                if !skip {
+                                    store.insert_document_item(
+                                        dataset_id,
+                                        pos,
+                                        &text[open_at..after],
+                                    )?;
+                                }
+                            }
+                        }
                     }
                 }
 
                 if closed_local == "Placemark" {
                     if let Some(c) = cap.take() {
-                        let path = path_of(&folders, None);
+                        let path = path_of(&containers, None);
                         let feature = finalise(c, path);
                         let raw = &text[feature.node..after];
-                        let folder_id = folders.last().map(|f| f.row_id);
-                        store.insert_feature_row(dataset_id, folder_id, &feature, raw)?;
+                        let folder_id = containers.last().and_then(|f| f.folder_row);
+                        store.insert_feature_row(
+                            dataset_id,
+                            folder_id,
+                            &feature,
+                            closed_pos.unwrap_or(0),
+                            raw,
+                        )?;
                         report.features += 1;
                     }
                 }
 
                 if closed_local == "Folder" {
-                    if let Some(frame) = folders.pop() {
-                        let path = path_of(&folders, Some(&frame.name)).join(" / ");
-                        store.update_folder_meta(
-                            frame.row_id,
-                            &frame.name,
-                            &frame.description,
-                            &path,
-                            &frame.meta.join(""),
-                        )?;
+                    if let Some(frame) = containers.pop() {
+                        if let Some(row_id) = frame.folder_row {
+                            let path = path_of(&containers, Some(&frame.name)).join(" / ");
+                            store.update_folder_meta(
+                                row_id,
+                                &frame.name,
+                                &frame.description,
+                                &path,
+                            )?;
+                        }
                     }
+                }
+                if closed_kind == Some(Kind::Document) {
+                    containers.pop();
                 }
             }
             Ok(Event::DocType(_)) => return Err(KmzError::DoctypeRejected.into()),
@@ -479,11 +605,25 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     Ok(report)
 }
 
+/// Take the next sibling position from the enclosing container, if the element
+/// being opened is a direct child of one.
+fn next_child_pos(stack: &[Kind], containers: &mut [ContainerFrame]) -> Option<i64> {
+    match stack.last() {
+        Some(Kind::Document) | Some(Kind::Folder) => {
+            let frame = containers.last_mut()?;
+            let p = frame.next_pos;
+            frame.next_pos += 1;
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
 fn flush(
     p: Pending,
     value: String,
     parent: Option<Kind>,
-    folders: &mut [FolderFrame],
+    folders: &mut [ContainerFrame],
     cap: &mut Option<Capture>,
     ring_role: &str,
     keys: (&Option<String>, &Option<String>),

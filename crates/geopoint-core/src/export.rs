@@ -623,12 +623,21 @@ mod db_export {
         pub provenance: Option<String>,
     }
 
+    /// One direct child of a container, in source order.
+    enum Slot<'a> {
+        Folder(i64),
+        Feature(&'a ExportFeature),
+        Raw(&'a str),
+    }
+
     /// Write a standalone KMZ from the database, without loading a node tree.
     ///
     /// Each feature is re-emitted from the markup captured at import, so
     /// geometry, names, descriptions, ExtendedData, styles and any element
-    /// GeoPoint does not understand all survive. Folders are rebuilt from the
-    /// stored skeleton and pruned to the ancestors of the selection.
+    /// GeoPoint does not understand all survive. Folders, placemarks and
+    /// folder-level metadata are replaced in their original sibling order, and
+    /// document-level elements such as overlays and NetworkLinks are carried
+    /// across too.
     pub fn export_dataset(
         store: &Store,
         dataset_id: DatasetId,
@@ -647,6 +656,8 @@ mod db_export {
         let styles = store.style_rows(dataset_id)?;
         let namespaces = store.dataset_namespaces(dataset_id)?;
         let dataset_name = store.dataset_name(dataset_id)?;
+        let folder_items = store.folder_items(dataset_id)?;
+        let doc_items = store.document_items(dataset_id)?;
 
         let mut index: HashMap<i64, usize> = HashMap::new();
         for (i, f) in folder_rows.iter().enumerate() {
@@ -665,27 +676,42 @@ mod db_export {
             }
         }
 
-        let mut children: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
-        let mut roots: Vec<i64> = Vec::new();
+        // Ordered content per container: folders, placemarks and metadata, all
+        // keyed by the position they held in the source document.
+        let mut buckets: BTreeMap<Option<i64>, Vec<(i64, u8, Slot)>> = BTreeMap::new();
         for row in &folder_rows {
             if !keep.contains(&row.id) {
                 continue;
             }
-            match row.parent_id {
-                Some(p) if keep.contains(&p) => children.entry(p).or_default().push(row.id),
-                _ => roots.push(row.id),
+            let parent = row.parent_id.filter(|p| keep.contains(p));
+            buckets
+                .entry(parent)
+                .or_default()
+                .push((row.position, 0, Slot::Folder(row.id)));
+        }
+        for f in &features {
+            buckets
+                .entry(f.folder_id)
+                .or_default()
+                .push((f.position, 1, Slot::Feature(f)));
+        }
+        for (folder_id, position, xml) in &folder_items {
+            if keep.contains(folder_id) {
+                buckets.entry(Some(*folder_id)).or_default().push((
+                    *position,
+                    2,
+                    Slot::Raw(xml.as_str()),
+                ));
             }
         }
-        // Document order: folders were inserted depth-first, so id order is
-        // the original sibling order.
-        for v in children.values_mut() {
-            v.sort_unstable();
+        for (position, xml) in &doc_items {
+            buckets
+                .entry(None)
+                .or_default()
+                .push((*position, 2, Slot::Raw(xml.as_str())));
         }
-        roots.sort_unstable();
-
-        let mut by_folder: BTreeMap<Option<i64>, Vec<&ExportFeature>> = BTreeMap::new();
-        for f in &features {
-            by_folder.entry(f.folder_id).or_default().push(f);
+        for v in buckets.values_mut() {
+            v.sort_by_key(|(pos, order, _)| (*pos, *order));
         }
 
         let name = opts
@@ -723,20 +749,18 @@ mod db_export {
             out.extend_from_slice(raw.as_bytes());
             out.push(b'\n');
         }
-        for id in &roots {
-            emit_folder(
-                *id,
-                &folder_rows,
-                &index,
-                &children,
-                &by_folder,
-                &mut warnings,
-                &mut out,
-            );
-        }
-        if let Some(orphans) = by_folder.get(&None) {
-            for f in orphans {
-                push_raw(f, &mut warnings, &mut out);
+        if let Some(items) = buckets.get(&None) {
+            for (_, _, slot) in items {
+                match slot {
+                    Slot::Folder(id) => {
+                        emit_folder(*id, &folder_rows, &index, &buckets, &mut warnings, &mut out)
+                    }
+                    Slot::Feature(f) => push_raw(f, &mut warnings, &mut out),
+                    Slot::Raw(raw) => {
+                        out.extend_from_slice(raw.as_bytes());
+                        out.push(b'\n');
+                    }
+                }
             }
         }
         out.extend_from_slice(b"</Document>\n</kml>\n");
@@ -750,6 +774,9 @@ mod db_export {
             if let Some(raw) = &f.raw_xml {
                 scan_hrefs(raw, &mut hrefs);
             }
+        }
+        for (_, raw) in &doc_items {
+            scan_hrefs(raw, &mut hrefs);
         }
         hrefs.sort();
         hrefs.dedup();
@@ -835,8 +862,7 @@ mod db_export {
         id: i64,
         rows: &[FolderRow],
         index: &HashMap<i64, usize>,
-        children: &BTreeMap<i64, Vec<i64>>,
-        by_folder: &BTreeMap<Option<i64>, Vec<&ExportFeature>>,
+        buckets: &BTreeMap<Option<i64>, Vec<(i64, u8, Slot<'_>)>>,
         warnings: &mut Vec<String>,
         out: &mut Vec<u8>,
     ) {
@@ -850,30 +876,29 @@ mod db_export {
         }
         out.push(b'\n');
 
-        match row.meta_xml.as_deref().map(str::trim) {
-            Some(m) if !m.is_empty() => {
-                out.extend_from_slice(m.as_bytes());
-                out.push(b'\n');
-            }
-            _ => {
-                if let Some(n) = &row.name {
-                    if !n.is_empty() {
-                        out.extend_from_slice(
-                            format!("<name>{}</name>\n", escape_text(n)).as_bytes(),
-                        );
-                    }
+        let has_items = buckets
+            .get(&Some(id))
+            .map(|v| v.iter().any(|(_, _, s)| matches!(s, Slot::Raw(_))))
+            .unwrap_or(false);
+        if !has_items {
+            // A folder with no stored children still needs its name.
+            if let Some(n) = &row.name {
+                if !n.is_empty() {
+                    out.extend_from_slice(format!("<name>{}</name>\n", escape_text(n)).as_bytes());
                 }
             }
         }
 
-        if let Some(kids) = children.get(&id) {
-            for child in kids {
-                emit_folder(*child, rows, index, children, by_folder, warnings, out);
-            }
-        }
-        if let Some(feats) = by_folder.get(&Some(id)) {
-            for f in feats {
-                push_raw(f, warnings, out);
+        if let Some(items) = buckets.get(&Some(id)) {
+            for (_, _, slot) in items {
+                match slot {
+                    Slot::Folder(child) => emit_folder(*child, rows, index, buckets, warnings, out),
+                    Slot::Feature(f) => push_raw(f, warnings, out),
+                    Slot::Raw(raw) => {
+                        out.extend_from_slice(raw.as_bytes());
+                        out.push(b'\n');
+                    }
+                }
             }
         }
         out.extend_from_slice(b"</Folder>\n");

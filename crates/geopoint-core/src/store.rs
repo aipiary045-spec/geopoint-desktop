@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::tree::{Feature, Index};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub type DatasetId = i64;
 pub type FeatureId = i64;
@@ -26,7 +26,8 @@ pub struct FolderRow {
     pub path: String,
     pub description: Option<String>,
     pub raw_start_tag: Option<String>,
-    pub meta_xml: Option<String>,
+    /// Position among its parent's direct children, in the source document.
+    pub position: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +37,8 @@ pub struct ExportFeature {
     pub name: Option<String>,
     pub geom_type: Option<String>,
     pub raw_xml: Option<String>,
+    /// Position among its folder's direct children, in the source document.
+    pub position: i64,
 }
 
 fn map_export_feature(r: &rusqlite::Row<'_>) -> Result<ExportFeature, rusqlite::Error> {
@@ -45,6 +48,7 @@ fn map_export_feature(r: &rusqlite::Row<'_>) -> Result<ExportFeature, rusqlite::
         name: r.get(2)?,
         geom_type: r.get(3)?,
         raw_xml: r.get(4)?,
+        position: r.get(5)?,
     })
 }
 
@@ -86,7 +90,7 @@ CREATE TABLE IF NOT EXISTS folder (
   path TEXT NOT NULL,
   description TEXT,
   raw_start_tag TEXT,
-  meta_xml TEXT
+  position INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS feature (
   id INTEGER PRIMARY KEY,
@@ -99,7 +103,24 @@ CREATE TABLE IF NOT EXISTS feature (
   min_lon REAL, min_lat REAL, max_lon REAL, max_lat REAL,
   centroid_lon REAL, centroid_lat REAL,
   time_begin TEXT, time_end TEXT,
-  raw_xml TEXT
+  raw_xml TEXT,
+  position INTEGER NOT NULL DEFAULT 0
+);
+-- Document-level elements GeoPoint does not model (overlays, NetworkLinks,
+-- LookAt, vendor elements), kept in document order for re-export.
+CREATE TABLE IF NOT EXISTS document_item (
+  dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  xml TEXT NOT NULL,
+  PRIMARY KEY (dataset_id, position)
+);
+-- Folder-level metadata elements, kept in document order so they can be
+-- re-emitted at their original offsets rather than grouped at the top.
+CREATE TABLE IF NOT EXISTS folder_item (
+  folder_id INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  xml TEXT NOT NULL,
+  PRIMARY KEY (folder_id, position)
 );
 CREATE INDEX IF NOT EXISTS feature_dataset ON feature(dataset_id);
 CREATE TABLE IF NOT EXISTS geometry (
@@ -352,26 +373,21 @@ impl Store {
         Ok(())
     }
 
+    /// Insert a folder as soon as it opens. Name, path and description are
+    /// empty until `update_folder_meta` runs at the closing tag, which lets a
+    /// folder's children reference its row before it is complete.
     pub fn insert_folder(
         &mut self,
         dataset_id: DatasetId,
         parent_id: Option<i64>,
-        name: &str,
-        path: &str,
-        description: Option<&str>,
         raw_start_tag: Option<&str>,
+        position: i64,
     ) -> Result<i64, StoreError> {
         self.conn.execute(
-            "INSERT INTO folder(dataset_id, parent_id, name, path, description, raw_start_tag)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                dataset_id,
-                parent_id,
-                name,
-                path,
-                description,
-                raw_start_tag
-            ],
+            "INSERT INTO folder(dataset_id, parent_id, name, path, description, raw_start_tag,
+                                position)
+             VALUES(?1, ?2, '', '', NULL, ?3, ?4)",
+            params![dataset_id, parent_id, raw_start_tag, position],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -383,11 +399,9 @@ impl Store {
         name: &str,
         description: &str,
         path: &str,
-        meta_xml: &str,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE folder SET name = ?1, description = ?2, path = ?3, meta_xml = ?4
-             WHERE id = ?5",
+            "UPDATE folder SET name = ?1, description = ?2, path = ?3 WHERE id = ?4",
             params![
                 name,
                 if description.is_empty() {
@@ -396,11 +410,62 @@ impl Store {
                     Some(description)
                 },
                 path,
-                meta_xml,
                 folder_id
             ],
         )?;
         Ok(())
+    }
+
+    pub fn insert_folder_item(
+        &mut self,
+        folder_id: i64,
+        position: i64,
+        xml: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO folder_item(folder_id, position, xml) VALUES(?1, ?2, ?3)",
+            params![folder_id, position, xml],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_document_item(
+        &mut self,
+        dataset_id: DatasetId,
+        position: i64,
+        xml: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO document_item(dataset_id, position, xml)
+             VALUES(?1, ?2, ?3)",
+            params![dataset_id, position, xml],
+        )?;
+        Ok(())
+    }
+
+    /// Document-level elements as (position, markup), in document order.
+    pub fn document_items(&self, dataset_id: DatasetId) -> Result<Vec<(i64, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT position, xml FROM document_item WHERE dataset_id = ?1 ORDER BY position",
+        )?;
+        let rows = stmt.query_map(params![dataset_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Folder metadata elements as (folder id, position, markup).
+    pub fn folder_items(
+        &self,
+        dataset_id: DatasetId,
+    ) -> Result<Vec<(i64, i64, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT i.folder_id, i.position, i.xml FROM folder_item i
+             JOIN folder f ON f.id = i.folder_id
+             WHERE f.dataset_id = ?1 ORDER BY f.id, i.position",
+        )?;
+        let rows = stmt.query_map(params![dataset_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     pub fn set_namespaces(&mut self, dataset_id: DatasetId, ns: &str) -> Result<(), StoreError> {
@@ -419,7 +484,7 @@ impl Store {
         )?)
     }
 
-    /// Namespace declarations observed in the source document, prefix → URI.
+    /// Namespace declarations observed in the source document, prefix to URI.
     pub fn dataset_namespaces(
         &self,
         dataset_id: DatasetId,
@@ -439,7 +504,7 @@ impl Store {
 
     pub fn folder_rows(&self, dataset_id: DatasetId) -> Result<Vec<FolderRow>, StoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, parent_id, name, path, description, raw_start_tag, meta_xml FROM folder
+            "SELECT id, parent_id, name, path, description, raw_start_tag, position FROM folder
              WHERE dataset_id = ?1 ORDER BY id",
         )?;
         let rows = stmt.query_map(params![dataset_id], |r| {
@@ -450,7 +515,7 @@ impl Store {
                 path: r.get(3)?,
                 description: r.get(4)?,
                 raw_start_tag: r.get(5)?,
-                meta_xml: r.get(6)?,
+                position: r.get(6)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
@@ -471,8 +536,8 @@ impl Store {
         ids: Option<&[FeatureId]>,
     ) -> Result<Vec<ExportFeature>, StoreError> {
         let mut out = Vec::new();
-        let base =
-            "SELECT id, folder_id, name, geom_type, raw_xml FROM feature WHERE dataset_id = ?1";
+        let base = "SELECT id, folder_id, name, geom_type, raw_xml, position FROM feature
+                    WHERE dataset_id = ?1";
         match ids {
             None => {
                 let mut stmt = self.conn.prepare(&format!("{base} ORDER BY id"))?;
@@ -489,8 +554,10 @@ impl Store {
                     let row = stmt.query_row(params![dataset_id, id], map_export_feature)?;
                     out.push(row);
                 }
-                // Callers pass a selection in arbitrary order; export must keep
-                // document order, which the id sequence already encodes.
+                // Callers pass a selection in arbitrary order; export keeps
+                // document order, which insertion order (id) already encodes.
+                // `position` is per-container and only orders siblings within
+                // one folder, so it must not be used to sort globally.
                 out.sort_by_key(|f| f.id);
             }
         }
@@ -504,6 +571,7 @@ impl Store {
         dataset_id: DatasetId,
         folder_id: Option<i64>,
         f: &Feature,
+        position: i64,
         raw_xml: &str,
     ) -> Result<i64, StoreError> {
         let (min_lon, min_lat, max_lon, max_lat) = match f.bbox {
@@ -518,8 +586,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO feature(dataset_id, folder_id, source_id, name, description, geom_type,
                                  min_lon, min_lat, max_lon, max_lat, centroid_lon, centroid_lat,
-                                 time_begin, time_end, raw_xml)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                                 time_begin, time_end, raw_xml, position)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 dataset_id,
                 folder_id,
@@ -536,6 +604,7 @@ impl Store {
                 f.time_begin.as_deref(),
                 f.time_end.as_deref(),
                 raw_xml,
+                position,
             ],
         )?;
         let feature_id = self.conn.last_insert_rowid();

@@ -243,6 +243,16 @@ CREATE TABLE node (
 CREATE INDEX node_parent ON node(dataset_id, parent_id, ordinal);
 CREATE INDEX node_qname  ON node(dataset_id, qname);
 
+> **Implemented schema is v3 and differs from the sketch above.** Streaming ingest
+> writes straight from the KML, so there is no `node` table; a feature's lossless
+> representation is its stored `raw_xml`. Real tables: `dataset`, `folder`,
+> `feature`, `geometry`, `attribute`, `style`, `feature_bbox` (R*Tree), plus
+> `folder_item(folder_id, position, xml)` for folder metadata and
+> `document_item(dataset_id, position, xml)` for overlays, NetworkLinks and other
+> document-level elements. `folder.position` and `feature.position` carry each
+> child's offset in its container, which is what restores sibling order on export
+> (ADR-023).
+
 -- Layer C
 CREATE TABLE folder (
   id INTEGER PRIMARY KEY,
