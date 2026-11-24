@@ -13,11 +13,11 @@ measured, limitations written down), and no phase starts until the previous one'
 |---|---|---|
 | 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` (23 ADRs) |
 | 1 | Tauri foundation, React shell, navigation, local database, storage root | **Not started** — the build VM has no WebKitGTK/GTK headers and the account is not root, so a Tauri app cannot be compiled or verified there. Its backend exists: `crates/geopoint-app` holds the library, database and storage root. |
-| 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v3 index, ZIP safety limits, capability report. 100k features: 69 MB peak, 5.0 s; 400k: 258 MB, 21 s. No real KMZ has been tested. |
+| 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v4 index (sibling order, document elements, cached measurements), ZIP safety limits, capability report. 100k features: 69 MB peak, 6.2 s (v3 measured 5.0 s before the measurement columns). 400k: 258 MB, 21 s before caching, not re-measured. No real KMZ has been tested. |
 | 3 | Map, dataset layers, feature inspection | **Not started** |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
-| 5 | Data Explorer, filtering, measurements | **Not started** — attributes are indexed, but there is no UI and no measurement code |
+| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is implemented, cached per feature and surfaced in the area preview and export summary; the explorer, filtering and per-feature inspection UI are not started |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Not started** |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — requires a Windows machine |
 
