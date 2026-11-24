@@ -171,8 +171,8 @@ CREATE TABLE IF NOT EXISTS feature (
   has_line INTEGER NOT NULL DEFAULT 0,
   has_point INTEGER NOT NULL DEFAULT 0
 );
--- Document-level elements GeoPoint does not model (overlays, NetworkLinks,
--- LookAt, vendor elements), kept in document order for re-export.
+-- Document-level elements GeoPoint does not model (screen and photo overlays,
+-- NetworkLinks, LookAt, vendor elements), kept in document order for re-export.
 CREATE TABLE IF NOT EXISTS document_item (
   dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
@@ -1278,16 +1278,19 @@ fn insert_geometry_parts(
 /// The single source of truth for what a path, an outer ring and a hole are,
 /// shared by insertion and by the measurement pass, so the two cannot drift.
 fn geometry_parts(f: &Feature) -> impl Iterator<Item = (&'static str, &str)> {
+    // An overlay footprint never has holes: a wrapped box splits into two
+    // rings, and both are separate outer parts of the same footprint.
+    let overlay = f.geom_type.as_deref() == Some("GroundOverlay");
     f.coords_text
         .iter()
         .map(|c| ("path", c.as_str()))
         .chain(f.paths.iter().map(|p| ("path", p.as_str())))
-        .chain(
-            f.rings
-                .iter()
-                .enumerate()
-                .map(|(i, ring)| (if i == 0 { "outer" } else { "inner" }, ring.as_str())),
-        )
+        .chain(f.rings.iter().enumerate().map(move |(i, ring)| {
+            (
+                if i == 0 || overlay { "outer" } else { "inner" },
+                ring.as_str(),
+            )
+        }))
 }
 
 /// `outer` starts a polygon, `inner` adds a hole to it, and any other role is a

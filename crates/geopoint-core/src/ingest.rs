@@ -57,6 +57,7 @@ enum Kind {
     Document,
     Folder,
     Placemark,
+    Overlay,
     Other,
 }
 
@@ -70,6 +71,11 @@ enum Pending {
     Coord,
     Longitude,
     Latitude,
+    North,
+    South,
+    East,
+    West,
+    Rotation,
     Value,
     SimpleData,
     When,
@@ -88,6 +94,11 @@ impl Pending {
             "coord" => Pending::Coord,
             "longitude" => Pending::Longitude,
             "latitude" => Pending::Latitude,
+            "north" => Pending::North,
+            "south" => Pending::South,
+            "east" => Pending::East,
+            "west" => Pending::West,
+            "rotation" => Pending::Rotation,
             "value" => Pending::Value,
             "SimpleData" => Pending::SimpleData,
             "when" => Pending::When,
@@ -131,6 +142,14 @@ struct Capture {
     model_open: bool,
     model_lon: Option<String>,
     model_lat: Option<String>,
+    /// True inside a `<LatLonBox>`, so a `Region`'s `LatLonAltBox` elsewhere in
+    /// the placemark cannot be mistaken for an overlay footprint.
+    box_open: bool,
+    north: Option<f64>,
+    south: Option<f64>,
+    east: Option<f64>,
+    west: Option<f64>,
+    rotation: Option<f64>,
     attrs: Vec<(String, String)>,
     time_begin: Option<String>,
     time_end: Option<String>,
@@ -153,6 +172,12 @@ impl Capture {
             model_open: false,
             model_lon: None,
             model_lat: None,
+            box_open: false,
+            north: None,
+            south: None,
+            east: None,
+            west: None,
+            rotation: None,
             attrs: Vec::new(),
             time_begin: None,
             time_end: None,
@@ -312,6 +337,7 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     "Document" => Kind::Document,
                     "Folder" => Kind::Folder,
                     "Placemark" => Kind::Placemark,
+                    "GroundOverlay" => Kind::Overlay,
                     _ => Kind::Other,
                 };
 
@@ -340,7 +366,7 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     });
                 }
 
-                if kind == Kind::Placemark {
+                if matches!(kind, Kind::Placemark | Kind::Overlay) {
                     let id = e
                         .attributes()
                         .flatten()
@@ -376,6 +402,7 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                                 | "Track"
                                 | "MultiTrack"
                                 | "Model"
+                                | "GroundOverlay"
                         )
                     {
                         c.geom = Some((qname.clone(), local.clone()));
@@ -387,6 +414,17 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     }
                     if local == "Model" {
                         c.model_open = true;
+                    }
+                    if local == "GroundOverlay" {
+                        c.box_open = false;
+                        c.north = None;
+                        c.south = None;
+                        c.east = None;
+                        c.west = None;
+                        c.rotation = None;
+                    }
+                    if local == "LatLonBox" {
+                        c.box_open = true;
                     }
                     if local == "Data" {
                         data_key = e
@@ -538,7 +576,10 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                 let parent = stack.last().copied();
                 let is_container = matches!(
                     closed_kind,
-                    Some(Kind::Document) | Some(Kind::Folder) | Some(Kind::Placemark)
+                    Some(Kind::Document)
+                        | Some(Kind::Folder)
+                        | Some(Kind::Placemark)
+                        | Some(Kind::Overlay)
                 );
                 if unsupported_depth == Some(stack.len()) {
                     unsupported_depth = None;
@@ -580,6 +621,11 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                         }
                     }
                 }
+                if closed_local == "LatLonBox" {
+                    if let Some(c) = cap.as_mut() {
+                        c.box_open = false;
+                    }
+                }
                 if closed_local == "Model" {
                     if let Some(c) = cap.as_mut() {
                         c.model_open = false;
@@ -618,7 +664,7 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     }
                 }
 
-                if closed_local == "Placemark" {
+                if matches!(closed_local.as_str(), "Placemark" | "GroundOverlay") {
                     if let Some(c) = cap.take() {
                         let path = path_of(&containers, None);
                         let feature = finalise(c, path);
@@ -676,6 +722,22 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     report.unsupported = unsupported;
     report.styles = styles.len();
     Ok(report)
+}
+
+/// `GroundOverlay` footprint: a `LatLonQuad` if present, otherwise its box.
+fn overlay_rings(c: &Capture) -> Vec<String> {
+    if let (Some(north), Some(south), Some(east), Some(west)) = (c.north, c.south, c.east, c.west) {
+        let rings =
+            crate::tree::lat_lon_box_rings(north, south, east, west, c.rotation.unwrap_or(0.0));
+        if !rings.is_empty() {
+            return rings;
+        }
+    }
+    c.coords
+        .iter()
+        .find_map(|(_, text)| crate::tree::lat_lon_quad_ring(text))
+        .into_iter()
+        .collect()
 }
 
 /// Take the next sibling position from the enclosing container, if the element
@@ -745,6 +807,16 @@ fn is_modelled(qname: &str) -> bool {
         "gx:MultiTrack",
         "gx:coord",
         "gx:angles",
+        "GroundOverlay",
+        "LatLonBox",
+        "LatLonQuad",
+        "north",
+        "south",
+        "east",
+        "west",
+        "rotation",
+        "drawOrder",
+        "altitude",
     ];
     KNOWN.contains(&qname)
 }
@@ -777,7 +849,7 @@ fn flush(
                     f.name = value;
                 }
             }
-            Some(Kind::Placemark) => {
+            Some(Kind::Placemark) | Some(Kind::Overlay) => {
                 if let Some(c) = cap.as_mut() {
                     if c.name.is_none() {
                         c.name = Some(value);
@@ -792,7 +864,7 @@ fn flush(
                     f.description = value;
                 }
             }
-            Some(Kind::Placemark) => {
+            Some(Kind::Placemark) | Some(Kind::Overlay) => {
                 if let Some(c) = cap.as_mut() {
                     if c.description.is_none() {
                         c.description = Some(value);
@@ -837,6 +909,41 @@ fn flush(
                 }
             }
         }
+        Pending::North => {
+            if let Some(c) = cap.as_mut() {
+                if c.box_open {
+                    c.north = value.trim().parse().ok();
+                }
+            }
+        }
+        Pending::South => {
+            if let Some(c) = cap.as_mut() {
+                if c.box_open {
+                    c.south = value.trim().parse().ok();
+                }
+            }
+        }
+        Pending::East => {
+            if let Some(c) = cap.as_mut() {
+                if c.box_open {
+                    c.east = value.trim().parse().ok();
+                }
+            }
+        }
+        Pending::West => {
+            if let Some(c) = cap.as_mut() {
+                if c.box_open {
+                    c.west = value.trim().parse().ok();
+                }
+            }
+        }
+        Pending::Rotation => {
+            if let Some(c) = cap.as_mut() {
+                if c.box_open {
+                    c.rotation = value.trim().parse().ok();
+                }
+            }
+        }
         Pending::Value => {
             if let (Some(c), Some(key)) = (cap.as_mut(), keys.0) {
                 c.attrs.push((key.clone(), value));
@@ -868,24 +975,34 @@ fn flush(
 
 fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
     let geom_local = c.geom.as_ref().map(|(_, l)| l.as_str());
-    let coords_text = match geom_local {
-        Some("Point") | Some("LineString") | Some("LinearRing") => {
-            c.coords.first().map(|(_, t)| t.clone())
+    let overlay = geom_local == Some("GroundOverlay");
+    let coords_text = if overlay {
+        None
+    } else {
+        match geom_local {
+            Some("Point") | Some("LineString") | Some("LinearRing") => {
+                c.coords.first().map(|(_, t)| t.clone())
+            }
+            _ => None,
         }
-        _ => None,
     };
-    let rings: Vec<String> = c
-        .coords
-        .iter()
-        .filter(|(role, _)| role != "path")
-        .map(|(_, t)| t.clone())
-        .collect();
+    let rings: Vec<String> = if overlay {
+        overlay_rings(&c)
+    } else {
+        c.coords
+            .iter()
+            .filter(|(role, _)| role != "path")
+            .map(|(_, t)| t.clone())
+            .collect()
+    };
     let mut paths = c.paths;
     if !c.track_open.is_empty() {
         paths.push(c.track_open.join(" "));
     }
     let mut all: Vec<String> = c.coords.iter().map(|(_, t)| t.clone()).collect();
     all.extend(paths.iter().cloned());
+    // An overlay's box footprint is not written in `<coordinates>`; a quad's is.
+    all.extend(rings.iter().cloned());
     let bbox = bounds_of(&all);
 
     Feature {

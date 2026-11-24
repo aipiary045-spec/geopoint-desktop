@@ -245,6 +245,33 @@ impl Document {
         }
     }
 
+    /// Footprint rings of a `GroundOverlay`, from its `LatLonQuad` or `LatLonBox`.
+    fn ground_overlay_rings(&self, id: NodeId) -> Vec<String> {
+        if let Some(quad) = self.child(id, "LatLonQuad") {
+            if let Some(coords) = self.child_text(quad, "coordinates") {
+                if let Some(ring) = lat_lon_quad_ring(&coords) {
+                    return vec![ring];
+                }
+            }
+        }
+        let Some(b) = self.child(id, "LatLonBox") else {
+            return Vec::new();
+        };
+        let number = |name: &str| {
+            self.child_text(b, name)
+                .and_then(|v| v.trim().parse::<f64>().ok())
+        };
+        let (Some(north), Some(south), Some(east), Some(west)) = (
+            number("north"),
+            number("south"),
+            number("east"),
+            number("west"),
+        ) else {
+            return Vec::new();
+        };
+        lat_lon_box_rings(north, south, east, west, number("rotation").unwrap_or(0.0))
+    }
+
     pub fn index(&self) -> Index {
         let mut idx = Index::default();
         let mut path: Vec<String> = Vec::new();
@@ -275,7 +302,7 @@ impl Document {
                     self.walk(*c, path, out);
                 }
             }
-            "Placemark" => out.features.push(self.feature(id, path)),
+            "Placemark" | "GroundOverlay" => out.features.push(self.feature(id, path)),
             _ => {}
         }
     }
@@ -322,9 +349,18 @@ impl Document {
             .copied()
             .find(|c| is_geometry(&self.nodes[*c].local));
 
-        let geom_type = geom.map(|g| self.nodes[g].qname.clone());
+        // A `GroundOverlay` is not a geometry element: its footprint lives in
+        // `LatLonBox`/`LatLonQuad`, but it is still something an area contains.
+        let overlay = n.local == "GroundOverlay";
+        let geom_type = if overlay {
+            Some(n.qname.clone())
+        } else {
+            geom.map(|g| self.nodes[g].qname.clone())
+        };
         let mut rings = Vec::new();
-        if let Some(g) = geom {
+        if overlay {
+            rings = self.ground_overlay_rings(id);
+        } else if let Some(g) = geom {
             if self.nodes[g].local == "Polygon" {
                 for c in &self.nodes[g].children {
                     let boundary = &self.nodes[*c];
@@ -362,6 +398,9 @@ impl Document {
         if let Some(c) = &coords_text {
             coord_texts.push(c.clone());
         }
+        // An overlay's footprint is not under a geometry child, so it has to
+        // join the bounds inputs explicitly.
+        coord_texts.extend(rings.iter().cloned());
         // A track's positions live in `gx:coord`, not `<coordinates>`, so they
         // have to join the bounds inputs or the placemark has no location.
         coord_texts.extend(paths.iter().cloned());
@@ -525,6 +564,87 @@ pub(crate) fn lon_lat_pair(lon: &str, lat: &str) -> Option<String> {
     lon.parse::<f64>().ok()?;
     lat.parse::<f64>().ok()?;
     Some(format!("{lon},{lat}"))
+}
+
+/// Footprint rings for a `LatLonBox`, as closed KML coordinate strings.
+///
+/// The index is planar, so a box that wraps the antimeridian (`east < west`)
+/// becomes two rings instead of one that spans the world. `rotation` turns the
+/// box clockwise about its centre, which is how it is drawn; it is applied in a
+/// local metric frame so the footprint follows the image rather than skewing.
+pub(crate) fn lat_lon_box_rings(
+    north: f64,
+    south: f64,
+    east: f64,
+    west: f64,
+    rotation: f64,
+) -> Vec<String> {
+    if ![north, south, east, west].iter().all(|v| v.is_finite()) || north <= south || east == west {
+        return Vec::new();
+    }
+    if east < west {
+        return [(-180.0, east), (west, 180.0)]
+            .into_iter()
+            .filter(|(w, e)| e > w)
+            .map(|(w, e)| quad_ring(w, south, e, north, 0.0))
+            .collect();
+    }
+    vec![quad_ring(west, south, east, north, rotation)]
+}
+
+/// Four corners and back to the first, optionally rotated about the centre.
+fn quad_ring(west: f64, south: f64, east: f64, north: f64, rotation: f64) -> String {
+    let corners = [
+        (west, south),
+        (east, south),
+        (east, north),
+        (west, north),
+        (west, south),
+    ];
+    if !rotation.is_finite() || rotation == 0.0 {
+        return corners
+            .iter()
+            .map(|(lon, lat)| format!("{lon},{lat}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    let mid_lon = (east + west) / 2.0;
+    let mid_lat = (north + south) / 2.0;
+    // Longitude degrees shrink with latitude; without this the footprint would
+    // drift away from the image it describes.
+    let scale = mid_lat.to_radians().cos().abs().max(1e-6);
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    corners
+        .iter()
+        .map(|(lon, lat)| {
+            let x = (lon - mid_lon) * scale;
+            let y = lat - mid_lat;
+            let (xr, yr) = (x * cos + y * sin, -x * sin + y * cos);
+            format!("{:.9},{:.9}", mid_lon + xr / scale, mid_lat + yr)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `LatLonQuad` coordinates closed into a ring, if they are usable.
+pub(crate) fn lat_lon_quad_ring(coords: &str) -> Option<String> {
+    let mut points = Vec::new();
+    for tuple in coords.split_whitespace() {
+        let mut parts = tuple.split(',');
+        let lon = parts.next()?.trim().parse::<f64>().ok()?;
+        let lat = parts.next()?.trim().parse::<f64>().ok()?;
+        if !lon.is_finite() || !lat.is_finite() {
+            return None;
+        }
+        points.push(format!("{lon},{lat}"));
+    }
+    if points.len() < 4 {
+        return None;
+    }
+    if points.first() != points.last() {
+        points.push(points.first()?.clone());
+    }
+    Some(points.join(" "))
 }
 
 /// One `gx:coord` value ("lon lat alt") as a KML coordinate pair.

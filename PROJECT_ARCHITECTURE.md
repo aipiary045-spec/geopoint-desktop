@@ -504,7 +504,9 @@ direct OSM raster tiles in the web view: no density grid, no `geopoint://` tile 
 paging past the cap, and no geometry filtering beyond the bbox. `gx:Track` placemarks are indexed as line parts, so they are
 drawn, measured and selected like any other line; A `Model` placemark is located from its
 `<Model><Location>` and indexed as a one-point path (a model without a `Location` has no location and
-is reported); image overlays still have no locatable geometry.
+is reported). A `GroundOverlay` is a feature whose geometry is its `LatLonBox`/`LatLonQuad` footprint:
+all of its rings are outer, a box that wraps the antimeridian splits into two, and rotation is applied
+about the box centre. Screen and photo overlays remain unmodelled document items.
 
 **Browser demo mode.** When the front end runs outside the Tauri shell there is no index and no core,
 so `src/demo.ts` answers the same four read commands (`list_datasets`, `map_shapes`, `preview_area`,

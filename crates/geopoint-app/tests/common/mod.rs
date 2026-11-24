@@ -1,4 +1,7 @@
 //! Fixture helpers shared by integration tests that import a KMZ built in-test.
+//!
+//! Compiled into each test binary, and not every binary uses every helper.
+#![allow(dead_code)]
 
 use std::io::Write;
 use std::path::Path;

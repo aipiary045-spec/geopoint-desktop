@@ -101,7 +101,8 @@ fn exports_every_feature_by_default() {
 
     let report = export_subset(&src, &out, &SubsetOptions::default()).unwrap();
 
-    assert_eq!(report.features, 3);
+    // Three placemarks plus the GroundOverlay.
+    assert_eq!(report.features, 4);
     assert_eq!(report.folders, 3, "North/Deep/Deeper retained");
     assert!(report.source_unchanged);
 
@@ -112,7 +113,10 @@ fn exports_every_feature_by_default() {
         .iter()
         .map(|f| f.name.clone().unwrap())
         .collect();
-    assert_eq!(names, vec!["Inner parcel & shed", "Other point", "Tracked"]);
+    assert_eq!(
+        names,
+        vec!["Inner parcel & shed", "Other point", "Tracked", "overlay"]
+    );
 }
 
 #[test]
@@ -266,9 +270,11 @@ fn non_portable_constructs_are_reported_not_silently_dropped() {
 
     let warnings = report.warnings.join("\n");
     assert!(warnings.contains("NetworkLink"), "{warnings}");
-    assert!(warnings.contains("GroundOverlay"), "{warnings}");
     let xml = read_kml(&out).unwrap();
     assert!(!xml.contains("NetworkLink"));
+    // An overlay is a selected feature now, so it is kept rather than warned
+    // about; a NetworkLink still cannot be part of a standalone file.
+    assert!(xml.contains("<GroundOverlay>"));
 }
 
 #[test]
@@ -278,9 +284,9 @@ fn validation_round_trips_cleanly() {
     let out = dir.path().join("all.kmz");
     export_subset(&src, &out, &SubsetOptions::default()).unwrap();
 
-    let report = validate_subset(&src, &out, &[0, 1, 2]).unwrap();
+    let report = validate_subset(&src, &out, &[0, 1, 2, 3]).unwrap();
     assert!(report.ok, "mismatches: {:#?}", report.mismatches);
-    assert_eq!(report.exported_features, 3);
+    assert_eq!(report.exported_features, 4);
 }
 
 #[test]

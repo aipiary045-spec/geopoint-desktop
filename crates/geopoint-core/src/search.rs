@@ -121,10 +121,12 @@ fn feature_intersects(feature: &FeatureRow, geometry: &FeatureGeometry, region: 
     if rows.is_empty() {
         return false;
     }
-    let is_area = feature.geom_type.as_deref() == Some("Polygon");
-    let mut rings: Vec<Vec<Point>> = Vec::new();
-    for (_, _role, coords) in rows {
-        let path = parse_coords(coords);
+    // Each `outer` ring starts a polygon and the `inner` rings after it are its
+    // holes. A feature can have several polygons: a wrapped overlay footprint
+    // is two boxes, not one box with a hole.
+    let mut polygons: Vec<Vec<Vec<Point>>> = Vec::new();
+    for (_, role, coords) in rows {
+        let mut path = parse_coords(coords);
         if path.is_empty() {
             continue;
         }
@@ -132,42 +134,33 @@ fn feature_intersects(feature: &FeatureRow, geometry: &FeatureGeometry, region: 
         if path.iter().any(|p| point_in_region(*p, region)) {
             return true;
         }
-        rings.push(path);
-    }
-
-    for path in &rings {
-        for pair in path.windows(2) {
-            if segment_hits_region(pair[0], pair[1], region) {
-                return true;
+        // Rings are usually closed, but do not rely on it.
+        if path.first() != path.last() {
+            if let Some(&first) = path.first() {
+                path.push(first);
             }
         }
-        // Rings are usually closed, but do not rely on it.
-        if let (Some(first), Some(last)) = (path.first(), path.last()) {
-            if first != last && segment_hits_region(*last, *first, region) {
-                return true;
+        match polygons.last_mut() {
+            Some(rings) if role != "outer" => rings.push(path),
+            _ => polygons.push(vec![path]),
+        }
+    }
+
+    for rings in &polygons {
+        for path in rings {
+            for pair in path.windows(2) {
+                if segment_hits_region(pair[0], pair[1], region) {
+                    return true;
+                }
             }
         }
     }
 
     // The region can also sit entirely inside a polygon: no vertex of either
     // touches the other's boundary.
-    if is_area {
-        if let Some(anchor) = region_anchor(region) {
-            let closed: Vec<Vec<Point>> = rings
-                .iter()
-                .map(|r| {
-                    let mut v = r.clone();
-                    if v.first() != v.last() {
-                        if let Some(&f) = v.first() {
-                            v.push(f);
-                        }
-                    }
-                    v
-                })
-                .collect();
-            if point_in_rings(anchor, &closed) {
-                return true;
-            }
+    if let Some(anchor) = region_anchor(region) {
+        if polygons.iter().any(|rings| point_in_rings(anchor, rings)) {
+            return true;
         }
     }
     false

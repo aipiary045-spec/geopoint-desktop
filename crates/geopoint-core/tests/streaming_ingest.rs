@@ -110,7 +110,8 @@ fn run(dir: &Path) -> Ingested {
 fn ingests_counts_folders_and_styles() {
     let dir = tempfile::tempdir().unwrap();
     let i = run(dir.path());
-    assert_eq!(i.features, 3);
+    // Three placemarks plus the GroundOverlay, which is an indexed item too.
+    assert_eq!(i.features, 4);
     assert_eq!(i.folders, 2, "North / Inner");
     assert_eq!(i.styles, 3, "Style + StyleMap + Schema");
     assert_eq!(i.store.style_count(1).unwrap(), 3);
@@ -196,11 +197,17 @@ fn every_feature_has_export_payload() {
     let dir = tempfile::tempdir().unwrap();
     let i = run(dir.path());
     let rows = i.store.export_features(1, None).unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     for row in &rows {
         let raw = row.raw_xml.as_deref().unwrap_or_default();
-        assert!(raw.starts_with("<Placemark"), "{raw:.80}");
-        assert!(raw.ends_with("</Placemark>"), "{raw:.80}");
+        assert!(
+            raw.starts_with("<Placemark") || raw.starts_with("<GroundOverlay"),
+            "{raw:.80}"
+        );
+        assert!(
+            raw.ends_with("</Placemark>") || raw.ends_with("</GroundOverlay>"),
+            "{raw:.80}"
+        );
     }
     // Restricting to ids returns just those features, in document order.
     let one = i
@@ -227,9 +234,9 @@ fn unsupported_elements_are_reported_without_inflating_children() {
     .unwrap();
 
     let names: Vec<&str> = report.unsupported.iter().map(|(n, _)| n.as_str()).collect();
-    assert!(names.contains(&"GroundOverlay"), "{names:?}");
     assert!(names.contains(&"vendor:Widget"), "{names:?}");
-    // Children of an unmodelled element belong to it, not to the report.
+    // An overlay footprint is modelled, so neither it nor its parts are listed.
+    assert!(!names.contains(&"GroundOverlay"), "{names:?}");
     assert!(!names.contains(&"LatLonBox"), "{names:?}");
     assert!(!names.contains(&"north"), "{names:?}");
     // Modelled elements are never listed.
@@ -238,7 +245,7 @@ fn unsupported_elements_are_reported_without_inflating_children() {
 
     // And the report survives in the index for the UI to show later.
     let stored = store.unsupported(report.dataset_id).unwrap();
-    assert!(stored.iter().any(|(n, _)| n == "GroundOverlay"));
+    assert!(stored.iter().any(|(n, _)| n == "vendor:Widget"));
 }
 
 #[test]
@@ -246,7 +253,11 @@ fn original_markup_is_stored_for_export() {
     let dir = tempfile::tempdir().unwrap();
     let i = run(dir.path());
     let rows = i.store.features_all(1, 100).unwrap();
-    let first = rows[0].id;
+    let first = rows
+        .iter()
+        .find(|r| r.name.as_deref() == Some("Inner parcel & shed"))
+        .expect("inner parcel row")
+        .id;
     let raw = i.store.feature_raw_xml(first).unwrap().unwrap();
     assert!(raw.starts_with(r#"<Placemark id="a">"#), "{raw:.120}");
     assert!(raw.contains("<![CDATA[<b>Owner</b> <img src=\"files/icon.png\"/>]]>"));
@@ -306,6 +317,6 @@ fn bare_kml_file_can_be_ingested() {
         &ArchiveLimits::default(),
     )
     .unwrap();
-    assert_eq!(report.features, 3);
+    assert_eq!(report.features, 4);
     assert_eq!(report.kml_bytes, KML.len() as u64);
 }

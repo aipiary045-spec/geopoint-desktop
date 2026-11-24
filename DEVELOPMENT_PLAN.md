@@ -1038,3 +1038,37 @@ a viewpoint is not a location, a model without a location stays unlocatable) and
 `crates/geopoint-app/tests/models.rs` (preview 1, export validates, `<Model>`/`<Location>` kept,
 outside feature excluded). clippy `-D warnings` and `fmt --check` clean. Not verified: Windows, a real
 KMZ, Google Earth.
+
+### 2026-11-24 (ground overlays) — an overlay footprint is selectable
+
+A `GroundOverlay` kept its footprint in `LatLonBox`/`LatLonQuad`, so it was preserved as a document
+blob and could never be part of an area query. It is now indexed as a feature whose geometry is that
+footprint, which means selection, preview, measurement, the map and both export paths work with no
+special cases, and the original markup (including `<Icon>`, and the image itself) is still re-emitted
+verbatim.
+
+* `LatLonBox` becomes a closed outer ring; `LatLonQuad` is closed from its four corners.
+* `rotation` turns the box clockwise about its centre in a local metric frame (longitude scaled by
+  cos latitude), so the indexed footprint follows the rotated image rather than its unrotated bounds.
+* A box with `east < west` wraps the antimeridian. The index is planar, so it becomes *two* outer
+  rings. Overlay rings are therefore never holes, and exact selection now groups rows into polygons
+  per outer ring, so a point inside either box counts while a genuine `innerBoundaryIs` still
+  subtracts.
+* `GroundOverlay`, `LatLonBox`, `LatLonQuad`, `north`/`south`/`east`/`west`, `rotation`, `drawOrder`
+  and `altitude` are modelled, so such files no longer report them as preserved-but-unmodelled.
+  `ScreenOverlay` and `PhotoOverlay` remain unmodelled document items.
+* A box missing any edge, or a quad with fewer than four corners, stays unlocatable rather than
+  producing a guessed footprint.
+* Clipped export cannot rewrite a footprint, so an overlay is kept whole with a warning, like models
+  and tracks.
+
+Behaviour change worth naming: `GroundOverlay` now counts as a feature. "Feature" here means an item
+in the document with a region an area can contain; the existing fixtures were updated to assert the
+new counts rather than the change being hidden.
+
+Verified: `cargo test --workspace` **143 passed** (was 134) — 7 core tests in
+`crates/geopoint-core/tests/ground_overlay.rs` (box selection and area, closed polygon on the map,
+quad, rotation, antimeridian both sides and not the rest of the world, incomplete box unlocatable,
+markup verbatim) and 2 app tests in `crates/geopoint-app/tests/overlays.rs` (preview and validated
+export keeping `<LatLonBox>`/`<Icon>`, and an outside overlay staying out). clippy `-D warnings` and
+`fmt --check` clean. Not verified: Windows, Google Earth, a real KMZ.

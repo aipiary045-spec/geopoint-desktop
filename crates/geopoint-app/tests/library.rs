@@ -47,7 +47,9 @@ fn import_copies_the_original_and_indexes_the_copy() {
     let mut lib = Library::open(&root).unwrap();
     let summary = lib.import(&src, Some("Sheds")).unwrap();
 
-    assert_eq!(summary.features, 2);
+    // The GroundOverlay is an indexed feature too, even though its box is
+    // incomplete here and therefore has no footprint.
+    assert_eq!(summary.features, 3);
     assert_eq!(summary.folders, 1);
     assert_eq!(summary.styles, 1);
     assert!(!summary.deduplicated);
@@ -126,14 +128,14 @@ fn search_then_export_validates_through_the_library() {
     assert!(out.is_file());
 
     let info = &lib.datasets().unwrap()[0];
-    assert_eq!(info.features, 2);
+    assert_eq!(info.features, 3);
     assert_eq!(info.folders, 1);
     assert_eq!(info.styles, 1);
     assert!(info.bounds.is_some());
     assert_eq!(info.sha256.as_deref(), Some(imported.sha256.as_str()));
     assert!(
-        info.unsupported.iter().any(|(n, _)| n == "GroundOverlay"),
-        "{:?}",
+        info.unsupported.iter().all(|(n, _)| n != "GroundOverlay"),
+        "an overlay footprint is modelled now: {:?}",
         info.unsupported
     );
     assert_eq!(
@@ -150,7 +152,7 @@ fn plain_kml_imports_and_is_stored_with_its_extension() {
     let mut lib = Library::open(&dir.path().join("library")).unwrap();
 
     let summary = lib.import(&src, Some("Plain")).unwrap();
-    assert_eq!(summary.features, 2);
+    assert_eq!(summary.features, 3);
     assert_eq!(summary.stored.extension().unwrap().to_string_lossy(), "kml");
 }
 
@@ -219,7 +221,10 @@ fn clipped_export_keeps_only_what_is_inside_the_region() {
         .export_with_clip(imported.dataset_id, None, &out, None, Some(region))
         .unwrap();
 
-    assert_eq!(summary.features, 1, "only Shed A has geometry inside");
+    // Shed B is clipped away. The overlay has no footprint (its box is
+    // incomplete) and clipping cannot rewrite a footprint, so it is kept whole
+    // like models and tracks rather than silently dropped.
+    assert_eq!(summary.features, 2, "Shed A plus the unclippable overlay");
     assert!(
         summary.validation_ok,
         "clipped export must pass containment validation: {:?}",
@@ -232,6 +237,6 @@ fn clipped_export_keeps_only_what_is_inside_the_region() {
     );
     assert!(out.is_file());
 
-    // The original is untouched and still holds both features.
-    assert_eq!(lib.datasets().unwrap()[0].features, 2);
+    // The original is untouched and still holds every feature.
+    assert_eq!(lib.datasets().unwrap()[0].features, 3);
 }

@@ -119,7 +119,7 @@ fn exports_whole_dataset_with_resources_and_validates() {
     )
     .unwrap();
 
-    assert_eq!(report.features, 5);
+    assert_eq!(report.features, 6, "five placemarks plus the overlay");
     assert_eq!(report.folders, 2);
     assert_eq!(report.styles, 4);
     assert_eq!(report.resources.len(), 1);
@@ -142,8 +142,10 @@ fn exports_whole_dataset_with_resources_and_validates() {
     assert!(xml.contains("xmlns:gx="));
     assert!(xml.contains("Made by GeoPoint"));
 
-    // Document-level elements GeoPoint does not model are carried across.
+    // The overlay is a selected feature now, and unmodelled document-level
+    // elements (the NetworkLink) are carried across too.
     assert!(xml.contains("<GroundOverlay>"), "overlay lost");
+    assert!(xml.contains("<LatLonBox>"), "overlay footprint lost");
     assert!(xml.contains("<NetworkLink>"), "network link lost");
     // Self-closing elements must survive too.
     assert!(xml.contains(r#"<Style id="plain"/>"#), "empty style lost");
@@ -171,7 +173,7 @@ fn exports_whole_dataset_with_resources_and_validates() {
     let v = validate_dataset_export(&case.store, 1, &out, &case.dir.path().join("verify"), None)
         .unwrap();
     assert!(v.ok, "{:?}", v.mismatches);
-    assert_eq!(v.exported_features, 5);
+    assert_eq!(v.exported_features, 6, "five placemarks plus the overlay");
 }
 
 #[test]

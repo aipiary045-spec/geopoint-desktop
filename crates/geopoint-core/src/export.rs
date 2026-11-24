@@ -138,7 +138,7 @@ pub fn export_subset(
             retained.remove(&id);
         } else if OVERLAYS.contains(&node.local.as_str()) && !retained.contains(&id) {
             report.warnings.push(format!(
-                "omitted {} '{}' (overlays are not part of a feature selection)",
+                "omitted {} '{}' (it is outside the selected features)",
                 node.local,
                 node.attr("id").unwrap_or("")
             ));
@@ -741,7 +741,7 @@ mod db_export {
             }
             if kept_whole > 0 {
                 warnings.push(format!(
-                    "{kept_whole} feature(s) contain geometry that cannot be clipped (models or gx tracks) and were kept whole"
+                    "{kept_whole} feature(s) contain geometry that cannot be clipped (models, overlay footprints or gx tracks) and were kept whole"
                 ));
             }
             if clipped_away > 0 {
