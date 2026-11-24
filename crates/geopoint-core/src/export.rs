@@ -528,10 +528,57 @@ fn collect_hrefs(doc: &Document, id: NodeId, out: &mut Vec<NodeId>) {
 }
 
 fn normalise_relative(p: &str) -> String {
-    p.split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect::<Vec<_>>()
-        .join("/")
+    headless(p).join("/")
+}
+
+/// Resolve an href into archive-entry segments: backslashes become separators,
+/// percent escapes are decoded, `.` is dropped and `..` pops a segment. A path
+/// that escapes the archive root keeps a leading `..`, which the caller treats
+/// as unsafe.
+fn headless(path: &str) -> Vec<String> {
+    let decoded = percent_decode(&path.replace('\\', "/"));
+    let mut parts: Vec<String> = Vec::new();
+    for seg in decoded.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return vec!["..".to_string()];
+                }
+            }
+            other => parts.push(other.to_string()),
+        }
+    }
+    parts
+}
+
+/// Archive entries are stored as names, not URLs. `%20` in an href means a
+/// space in the entry, and looking the href up literally would miss it.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn has_drive_prefix(p: &str) -> bool {
@@ -834,6 +881,10 @@ mod db_export {
 
         let is_zip = is_archive(archive)?;
         let mut pairs: Vec<(String, String)> = Vec::new();
+        // Hrefs whose written form differs from their archive entry need the
+        // markup rewritten, otherwise Google Earth looks for a path we did not
+        // write.
+        let mut rewrites: Vec<(String, String)> = Vec::new();
         if is_zip {
             let mut src = zip::ZipArchive::new(File::open(archive)?)?;
             for h in &hrefs {
@@ -846,6 +897,13 @@ mod db_export {
                     warnings.push(format!("resource not found in archive: {h}"));
                     continue;
                 }
+                if entry != *h {
+                    rewrites.push((h.clone(), entry.clone()));
+                    // Raw markup carries the escaped form of `&`.
+                    if h.contains('&') {
+                        rewrites.push((h.replace('&', "&amp;"), entry.clone()));
+                    }
+                }
                 pairs.push((entry.clone(), entry));
             }
         } else if !hrefs.is_empty() {
@@ -853,6 +911,18 @@ mod db_export {
                 "{} referenced resources cannot be embedded from a KML file",
                 hrefs.len()
             ));
+        }
+
+        let rewritten_entries: HashSet<String> =
+            rewrites.iter().map(|(_, to)| to.clone()).collect();
+        if !rewrites.is_empty() {
+            let mut text = String::from_utf8(out.clone())
+                .map_err(|_| ExportError::Io(std::io::Error::other("non-utf8 kml")))?;
+            for (from, to) in &rewrites {
+                let target = format!("<href>{}</href>", escape_text(to));
+                text = text.replace(&format!("<href>{from}</href>"), &target);
+            }
+            out = text.into_bytes();
         }
 
         let tmp = temp_path(output);
@@ -886,7 +956,7 @@ mod db_export {
                     output_entry: out.clone(),
                     bytes: 0,
                     sha256: String::new(),
-                    rewritten: false,
+                    rewritten: rewritten_entries.contains(out),
                 })
                 .collect(),
             warnings,

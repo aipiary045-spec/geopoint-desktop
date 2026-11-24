@@ -800,3 +800,18 @@ wide preview, which is the right trade for an interactive map but should be revi
 **Migration:** opening a v3 index adds the columns and fills them from the indexed geometry, so nobody
 re-imports to get the feature. `a_pre_v4_index_is_migrated_and_measured_on_open` proves it by dropping
 the columns, setting `user_version` to 3 and reopening.
+
+### 2026-11-24 (resources) — hrefs now point at what the export actually contains
+
+Export kept every resource at its original archive path, but wrote hrefs through unchanged, so an href
+like `files\icon.png`, `files/my%20space.png` or `./files/icon.png` was copied to `files/...` while the
+markup still asked for something else. Hrefs are now resolved the way a reader resolves them
+(backslashes, percent escapes, `.` and inner `..`), copied to the real entry, and **rewritten in the
+output**; the report marks them `rewritten`.
+
+`crates/geopoint-core/tests/resources.rs` covers each shape, checks the copied entries exist, checks
+that an href needing no change is left byte-identical, and checks that a `..` escape or a missing entry
+is reported with its href untouched. A third test re-imports the rewritten export and validates it.
+
+Still missing from the resource design in `KMZ_SUBSET_EXPORT.md` §6.2: relocation of absolute/escaping
+paths, hash-prefixed renames for illegal or colliding names, duplicate-entry handling, and size caps.

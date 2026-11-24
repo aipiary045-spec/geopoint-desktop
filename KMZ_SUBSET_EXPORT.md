@@ -230,6 +230,19 @@ Rewriting is limited to the cases where the original path is unusable:
 | `http(s)://` or `data:` URL | leave as-is, report as an external dependency (§8) |
 | `file:///` or another absolute local path | leave text, report as non-portable (cannot be made standalone) |
 
+### 6.2a Implementation status (2026-11-24)
+
+Shipped: safe relative paths are copied **without** touching the href; `./`, backslashes, percent
+escapes (`my%20space.png`) and inner `..` are normalised to the real entry, the markup is rewritten to
+that entry, and the report marks those resources `rewritten`. Paths that escape the archive root and
+entries missing from the archive are reported and their hrefs left exactly as written, so nothing ever
+points at a file that is not there.
+
+**Not shipped yet, from the table above:** relocation under `files/` for absolute or escaping paths,
+content-hash prefixes for illegal or colliding names, duplicate-entry handling, per-file and total
+resource size caps, and `sha256`/`bytes` in the export report (they are present but zero). External
+`http(s)`/`data:`/`file:` URLs are left as they are, as designed.
+
 ### 6.3 Integrity and limits
 
 Every copied resource is hashed; the export report lists `entry path → sha256 → bytes`. Per-file and
