@@ -67,6 +67,8 @@ struct DatasetDto {
     archive_bytes: u64,
 }
 
+/// Progress for whichever long operation is running. `done`/`total` are zero
+/// when a phase has no measurable total (export selects/writes/validates).
 #[derive(Clone, Serialize)]
 struct ProgressDto {
     phase: String,
@@ -159,7 +161,7 @@ async fn import_kmz(app: AppHandle, path: String) -> Result<ImportDto, String> {
                     ImportPhase::Verifying => "verifying",
                 };
                 let _ = app.emit(
-                    "import-progress",
+                    "progress",
                     ProgressDto {
                         phase: phase.to_string(),
                         done: p.done,
@@ -313,14 +315,13 @@ async fn export_area(
                 Path::new(&output),
                 Some("Exported by GeoPoint".to_string()),
                 &mut |p| {
-                    let phase = match p.phase {
+                    let phase = match p {
                         ExportPhase::Selecting => "selecting",
                         ExportPhase::Writing => "writing",
                         ExportPhase::Validating => "validating",
-                        ExportPhase::Done => "done",
                     };
                     let _ = app.emit(
-                        "export-progress",
+                        "progress",
                         ProgressDto {
                             phase: phase.to_string(),
                             done: 0,

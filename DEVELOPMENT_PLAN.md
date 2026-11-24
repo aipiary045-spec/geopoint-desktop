@@ -1175,3 +1175,26 @@ time). This proves the commands compile for Windows; it does not run or link the
 Not verified here: no Windows run, so the event plumbing and progress bar have never been seen live; the
 500 MB timing and responsiveness numbers are still unmeasured; cancellation is not available during
 export or during validation.
+
+### 2026-11-24 (progress units, then a simplification pass) — indexing counts decoded KML
+
+* **The bug.** The parser reports its byte offset in the *decoded* KML, but the import callback was
+  labelling that as progress through the *compressed* archive. The percentage reached 100% long before
+  indexing finished and the UI could say "600 MB of 420 MB read". The observer now passes its own
+  `total_bytes` through, so both numbers are decoded-KML bytes; reading/copying/verifying keep using the
+  archive size. The app test pins `indexing_total == KML.len()` and `done <= total`, which fails on the
+  old behaviour.
+* **Simplifications from re-reading the change.**
+  - `ExportProgress` was a one-field wrapper: callbacks now take `ExportPhase` directly.
+  - `ExportPhase::Done` was emitted immediately before the busy state cleared; removed.
+  - Two event channels (`import-progress`, `export-progress`) and two listeners became one `progress`
+    channel and one listener, since only one long operation can run at a time.
+  - The `op` field added for that channel was never read; removed.
+  - `copy_in_with` took `Option<&AtomicBool>` although both callers always cancel; it now takes the flag.
+  - Verification no longer emits a progress event per hash chunk: it is a quick second pass, so one
+    "checking the stored copy" update replaced a stream that made the bar restart from zero.
+  - The UI computes the percentage once per render instead of twice with a fallback object, and the
+    subscription effect is a single promise with no manual disposed flag.
+
+Checks: `cargo test --workspace` **163 passed**, `npm run build`, clippy `-D warnings`, `fmt --check`
+and the Windows-target shell check all pass. Still not viewed in a running window.

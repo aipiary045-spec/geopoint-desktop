@@ -31,19 +31,12 @@ export interface Progress {
   features: number;
 }
 
-/** Subscribe to import progress; resolves null in the browser demo. */
-export async function onImportProgress(
+/** Subscribe to operation progress; resolves null in the browser demo. */
+export async function onProgress(
   cb: (p: Progress) => void,
 ): Promise<UnlistenFn | null> {
   if (!isDesktop) return null;
-  return listen<Progress>("import-progress", (e) => cb(e.payload));
-}
-
-export async function onExportProgress(
-  cb: (p: Progress) => void,
-): Promise<UnlistenFn | null> {
-  if (!isDesktop) return null;
-  return listen<Progress>("export-progress", (e) => cb(e.payload));
+  return listen<Progress>("progress", (e) => cb(e.payload));
 }
 
 /** Ask the running import to stop; false when nothing is cancellable. */

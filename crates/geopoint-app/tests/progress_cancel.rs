@@ -27,13 +27,17 @@ fn import_reports_each_phase_and_the_feature_count() {
     let mut phases = Vec::new();
     let mut features = 0;
     let mut indexing_bytes = 0;
+    let mut indexing_total = 0;
     let summary = lib
         .import_with(&src, Some("Phases"), &AtomicBool::new(false), &mut |p| {
             phases.push(p.phase);
-            assert_eq!(p.total, total, "wrong total size in {p:?}");
             if p.phase == ImportPhase::Indexing {
+                // Indexing measures decoded KML, not the compressed archive.
                 features = p.features;
                 indexing_bytes = indexing_bytes.max(p.done);
+                indexing_total = p.total;
+            } else {
+                assert_eq!(p.total, total, "wrong total size in {p:?}");
             }
         })
         .unwrap();
@@ -44,7 +48,12 @@ fn import_reports_each_phase_and_the_feature_count() {
     assert!(phases.contains(&ImportPhase::Indexing), "{phases:?}");
     assert_eq!(phases.last(), Some(&ImportPhase::Verifying));
     assert_eq!(features, 2);
+    assert_eq!(indexing_total, KML.len() as u64);
     assert!(indexing_bytes > 0);
+    assert!(
+        indexing_bytes <= indexing_total,
+        "read {indexing_bytes} bytes of a {indexing_total}-byte KML"
+    );
 }
 
 #[test]
@@ -77,7 +86,7 @@ fn a_cancelled_import_leaves_nothing_behind() {
 }
 
 #[test]
-fn export_reports_selection_writing_validation_and_done() {
+fn export_reports_selection_writing_and_validation() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("input.kmz");
     make_kmz(&src, KML);
@@ -97,7 +106,7 @@ fn export_reports_selection_writing_validation_and_done() {
         ExportMode::WholeFeatures,
         &out,
         None,
-        &mut |p| phases.push(p.phase),
+        &mut |phase| phases.push(phase),
     )
     .unwrap();
 
@@ -106,8 +115,7 @@ fn export_reports_selection_writing_validation_and_done() {
         vec![
             ExportPhase::Selecting,
             ExportPhase::Writing,
-            ExportPhase::Validating,
-            ExportPhase::Done
+            ExportPhase::Validating
         ]
     );
     assert!(out.is_file());

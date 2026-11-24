@@ -13,7 +13,7 @@ use geopoint_core::measure::Totals;
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::DatasetId;
 
-use crate::{ExportPhase, ExportProgress, ExportSummary, Library, LibraryError};
+use crate::{ExportPhase, ExportSummary, Library, LibraryError};
 
 /// The area the user picked.
 #[derive(Debug, Clone, PartialEq)]
@@ -101,11 +101,9 @@ impl Library {
         mode: ExportMode,
         output: &Path,
         provenance: Option<String>,
-        progress: &mut dyn FnMut(ExportProgress),
+        progress: &mut dyn FnMut(ExportPhase),
     ) -> Result<AreaExport, AreaError> {
-        progress(ExportProgress {
-            phase: ExportPhase::Selecting,
-        });
+        progress(ExportPhase::Selecting);
         let ids = match area {
             Area::Circle(circle) => self.select_circle(dataset_id, circle, usize::MAX)?,
             Area::Polygon(ring) => self.select_polygon(dataset_id, ring, usize::MAX)?,

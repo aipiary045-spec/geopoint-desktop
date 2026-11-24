@@ -75,8 +75,9 @@ pub enum ImportPhase {
     Verifying,
 }
 
-/// One progress update. `done`/`total` are bytes; `features` is the count
-/// written to the index so far, which is the useful number while indexing.
+/// One progress update. `done`/`total` are bytes *of the current phase*: the
+/// archive while reading, copying or verifying, and the decoded KML while
+/// indexing. `features` is the count written to the index so far.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportProgress {
     pub phase: ImportPhase,
@@ -91,12 +92,6 @@ pub enum ExportPhase {
     Selecting,
     Writing,
     Validating,
-    Done,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ExportProgress {
-    pub phase: ExportPhase,
 }
 
 /// Bytes to reserve before indexing a source of `source_bytes`.
@@ -259,7 +254,7 @@ impl Library {
         if let Some((dataset_id, existing_name, features)) = self.store.dataset_by_sha(&sha)? {
             let stored = self.original_path(&sha, source);
             if !stored.is_file() {
-                self.copy_in_with(source, &stored, Some(cancel), &mut |done| {
+                self.copy_in_with(source, &stored, cancel, &mut |done| {
                     progress(ImportProgress {
                         phase: ImportPhase::Copying,
                         done,
@@ -295,7 +290,7 @@ impl Library {
 
         let stored = self.original_path(&sha, source);
         if !stored.is_file() {
-            self.copy_in_with(source, &stored, Some(cancel), &mut |done| {
+            self.copy_in_with(source, &stored, cancel, &mut |done| {
                 progress(ImportProgress {
                     phase: ImportPhase::Copying,
                     done,
@@ -318,11 +313,7 @@ impl Library {
             total,
             features: 0,
         });
-        let mut observer = ImportObserver {
-            cancel,
-            progress,
-            total,
-        };
+        let mut observer = ImportObserver { cancel, progress };
         let report = ingest_with(
             &stored,
             &mut self.store,
@@ -337,18 +328,11 @@ impl Library {
         // Integrity check: the stored copy must still hash to what we recorded.
         progress(ImportProgress {
             phase: ImportPhase::Verifying,
-            done: 0,
+            done: total,
             total,
             features: report.features,
         });
-        let stored_sha = hash_file_progress(&stored, &mut |done| {
-            progress(ImportProgress {
-                phase: ImportPhase::Verifying,
-                done,
-                total,
-                features: report.features,
-            })
-        })?;
+        let stored_sha = hash_file(&stored)?;
         if stored_sha != sha {
             return Err(LibraryError::Io(std::io::Error::other(
                 "stored original changed while importing",
@@ -560,7 +544,7 @@ impl Library {
         output: &Path,
         provenance: Option<String>,
         clip: Option<ClipRegion>,
-        progress: &mut dyn FnMut(ExportProgress),
+        progress: &mut dyn FnMut(ExportPhase),
     ) -> Result<ExportSummary, LibraryError> {
         let sha = self
             .store
@@ -570,9 +554,7 @@ impl Library {
             .find_original(&sha)
             .ok_or(LibraryError::MissingOriginal(dataset_id))?;
 
-        progress(ExportProgress {
-            phase: ExportPhase::Writing,
-        });
+        progress(ExportPhase::Writing);
         let report = export_dataset(
             &self.store,
             dataset_id,
@@ -586,9 +568,7 @@ impl Library {
             },
         )?;
 
-        progress(ExportProgress {
-            phase: ExportPhase::Validating,
-        });
+        progress(ExportPhase::Validating);
         let scratch = self.root.join("scratch").join("verify");
         let validation = match &clip {
             Some(region) => {
@@ -609,9 +589,6 @@ impl Library {
         // validation itself failed.
         self.clean_scratch()?;
         let validation = validation?;
-        progress(ExportProgress {
-            phase: ExportPhase::Done,
-        });
 
         Ok(ExportSummary {
             output: output.to_path_buf(),
@@ -630,7 +607,7 @@ impl Library {
         &self,
         source: &Path,
         dest: &Path,
-        cancel: Option<&AtomicBool>,
+        cancel: &AtomicBool,
         progress: &mut dyn FnMut(u64),
     ) -> Result<(), LibraryError> {
         // Write to a temporary name first so an interrupted copy can never look
@@ -646,7 +623,7 @@ impl Library {
             let mut buf = vec![0u8; 1 << 20];
             let mut done = 0u64;
             loop {
-                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                if cancel.load(Ordering::Relaxed) {
                     cancelled = true;
                     break;
                 }
@@ -727,15 +704,16 @@ fn hash_file_progress(
 struct ImportObserver<'a> {
     cancel: &'a AtomicBool,
     progress: &'a mut dyn FnMut(ImportProgress),
-    total: u64,
 }
 
 impl IngestObserver for ImportObserver<'_> {
-    fn progress(&mut self, features: usize, bytes: u64, _total_bytes: u64) {
+    fn progress(&mut self, features: usize, bytes: u64, total_bytes: u64) {
+        // Both numbers are decoded-KML bytes. Using the archive size here would
+        // make the percentage reach 100% early and report more MB than the file.
         (self.progress)(ImportProgress {
             phase: ImportPhase::Indexing,
             done: bytes,
-            total: self.total,
+            total: total_bytes,
             features,
         });
     }

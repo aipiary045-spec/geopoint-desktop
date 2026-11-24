@@ -20,8 +20,7 @@ import {
   deleteDataset,
   formatBytes,
   mapShapes,
-  onExportProgress,
-  onImportProgress,
+  onProgress,
   previewArea,
   searchFeatures,
   storageStats,
@@ -38,17 +37,15 @@ function progressLabel(p: Progress): string {
     case "copying":
       return `Copying ${formatBytes(p.done)} of ${formatBytes(p.total)}`;
     case "indexing":
-      return `${p.features.toLocaleString()} features indexed · ${formatBytes(p.done)} of ${formatBytes(p.total)} read`;
+      return `${p.features.toLocaleString()} features indexed · ${formatBytes(p.done)} of ${formatBytes(p.total)} KML read`;
     case "verifying":
-      return `Checking the stored copy · ${formatBytes(p.done)} of ${formatBytes(p.total)}`;
+      return "Checking the stored copy…";
     case "selecting":
       return "Finding features in the area…";
     case "writing":
       return "Writing the KMZ…";
     case "validating":
       return "Validating by re-importing the export…";
-    case "done":
-      return "Done";
     default:
       return p.phase;
   }
@@ -404,25 +401,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, areaReady, mode, center, radius, ring]);
 
-  // The shell emits progress on two channels; both feed the same bar because
-  // only one long operation can run at a time.
+  // Only one long operation runs at a time, so both kinds share one bar.
   useEffect(() => {
-    let disposed = false;
-    const stop: (() => void)[] = [];
-    void (async () => {
-      const unlisten = await Promise.all([
-        onImportProgress(setProgress),
-        onExportProgress(setProgress),
-      ]);
-      if (disposed) {
-        for (const fn of unlisten) fn?.();
-      } else {
-        for (const fn of unlisten) if (fn) stop.push(fn);
-      }
-    })();
+    const subscription = onProgress(setProgress);
     return () => {
-      disposed = true;
-      for (const fn of stop) fn();
+      void subscription.then((unlisten) => unlisten?.());
     };
   }, []);
 
@@ -555,6 +538,7 @@ export default function App() {
   };
 
   const current = datasets.find((d) => d.id === selected);
+  const percent = progress ? progressPercent(progress) : null;
 
   return (
     <div className="app">
@@ -801,19 +785,8 @@ export default function App() {
                 </button>
               )}
             </div>
-            <div
-              className={
-                progressPercent(progress ?? { phase: "", done: 0, total: 0, features: 0 }) === null
-                  ? "bar indeterminate"
-                  : "bar"
-              }
-            >
-              <div
-                className="fill"
-                style={{
-                  width: `${progressPercent(progress ?? { phase: "", done: 0, total: 0, features: 0 }) ?? 30}%`,
-                }}
-              />
+            <div className={percent === null ? "bar indeterminate" : "bar"}>
+              <div className="fill" style={{ width: `${percent ?? 0}%` }} />
             </div>
             {progress && <span className="hint">{progressLabel(progress)}</span>}
           </section>
