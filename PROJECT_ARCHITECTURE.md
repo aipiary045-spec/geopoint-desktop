@@ -496,6 +496,10 @@ The hard constraint is the one in the brief: **do not load a large dataset into 
 * Basemap: raster XYZ through a custom MapLibre protocol handled in Rust (§9), so attribution is
   honoured and the tile cache is under our control.
 
+**Implemented so far:** only the bounded-centres part of this section. `map_points` returns feature
+centres inside a bbox (capped, no geometry), and the basemap is direct OSM raster tiles in the web
+view. Geometry LOD, the density grid, and the `geopoint://` tile cache are still designs, not code.
+
 Progressive-loading budget (targets, to be measured): ≤ 8 000 features or ≤ 12 MB per response,
 p95 command latency ≤ 150 ms on a prepared index, and "no visible stall" while an import runs in the
 background of a different dataset.

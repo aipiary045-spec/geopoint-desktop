@@ -1,0 +1,30 @@
+[package]
+name = "geopoint-desktop"
+version = "0.1.0"
+description = "GeoPoint — export the KMZ for an area"
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+name = "geopoint_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+geopoint-app = { path = "../crates/geopoint-app" }
+geopoint-core = { path = "../crates/geopoint-core" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+# The shell builds on its own so the core workspace never needs GUI system libs.
+[workspace]

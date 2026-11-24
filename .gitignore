@@ -10,3 +10,7 @@ dist/
 /fixtures/generated/
 *.part
 *.kmz.tmp
+
+# Tauri build output (the shell is its own workspace)
+/src-tauri/target/
+/src-tauri/gen/

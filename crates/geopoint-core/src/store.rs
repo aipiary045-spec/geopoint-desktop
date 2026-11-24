@@ -24,6 +24,16 @@ pub type GeometryRow = (i64, String, String);
 /// Geometry parts keyed by feature id, as used by area selection.
 pub type FeatureGeometry = HashMap<FeatureId, Vec<GeometryRow>>;
 
+/// One drawable point for the map: a feature's centre, not its geometry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapPoint {
+    pub id: FeatureId,
+    pub name: Option<String>,
+    pub lon: f64,
+    pub lat: f64,
+    pub geom_type: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct FolderRow {
     pub id: i64,
@@ -656,6 +666,41 @@ impl Store {
     ///
     /// Selection previews only need names, and loading `raw_xml` for a wide
     /// area would read the whole dataset to show five labels.
+    /// Feature centres whose bounding box meets the viewport, capped.
+    ///
+    /// This is the first map layer: enough to show where data is without
+    /// loading a dataset into the web view.
+    pub fn map_points(
+        &self,
+        dataset_id: DatasetId,
+        bbox: (f64, f64, f64, f64),
+        limit: usize,
+    ) -> Result<Vec<MapPoint>, StoreError> {
+        let (min_lon, min_lat, max_lon, max_lat) = bbox;
+        let mut stmt = self.conn.prepare(
+            "SELECT f.id, f.name, f.centroid_lon, f.centroid_lat, f.geom_type
+             FROM feature f
+             JOIN feature_bbox b ON b.id = f.id
+             WHERE f.dataset_id = ?1 AND f.centroid_lon IS NOT NULL
+               AND b.min_lon <= ?2 AND b.max_lon >= ?3
+               AND b.min_lat <= ?4 AND b.max_lat >= ?5
+             LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![dataset_id, max_lon, min_lon, max_lat, min_lat, limit as i64],
+            |r| {
+                Ok(MapPoint {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    lon: r.get(2)?,
+                    lat: r.get(3)?,
+                    geom_type: r.get(4)?,
+                })
+            },
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     /// All feature ids in a dataset, without loading markup.
     pub fn feature_ids(&self, dataset_id: DatasetId) -> Result<Vec<FeatureId>, StoreError> {
         let mut stmt = self

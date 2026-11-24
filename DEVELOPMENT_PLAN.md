@@ -815,3 +815,35 @@ is reported with its href untouched. A third test re-imports the rewritten expor
 
 Still missing from the resource design in `KMZ_SUBSET_EXPORT.md` §6.2: relocation of absolute/escaping
 paths, hash-prefixed renames for illegal or colliding names, duplicate-entry handling, and size caps.
+
+### 2026-11-24 (shell) — a window, a map, and a bounded viewport query
+
+The core could import, preview and export, but nothing showed it. This entry adds the desktop shell:
+`src-tauri/` (Tauri 2, its own Cargo workspace so the core never needs GUI system libraries) and
+`src/` (React 18 + TypeScript + Vite + MapLibre GL). Five commands sit on top of `geopoint-app`:
+`import_kmz`, `list_datasets`, `preview_area`, `export_area`, `map_points`. The window has a dataset
+list, longitude/latitude fields, a radius slider, a click-to-centre map, the live preview (count, land
+area, road length, a name sample) and one export button with an opt-in "cut geometry" switch.
+
+The map needed an answer the index did not yet give. `Store::map_points(dataset_id, bbox, limit)` uses
+the existing `feature_bbox` R*Tree to return **feature centres** — not geometry — capped at 3 000 per
+viewport, joined only against `feature`. That keeps the promise in `PROJECT_ARCHITECTURE.md` §8 that the
+web view never receives a dataset; full geometry with a zoom-dependent LOD is still the next step, so
+the map currently shows where features are, not what they look like.
+
+Verification, and what it does not cover:
+
+* `npm run build` (tsc + vite) passes; the bundle is 1.2 MB, dominated by MapLibre.
+* `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass, including
+  three new tests in `crates/geopoint-core/tests/map_points.rs` (viewport filter, cap, empty viewport).
+* The shell was **type-checked**, not run: this VM has no WebKitGTK, so `cargo check` was aimed at
+  `x86_64-pc-windows-gnu` using zig as the C compiler for bundled SQLite and a stub `windres` (link
+  not needed by `check`). That proves the commands and config type-check against Tauri 2's Windows
+  crates; it is **not** a Windows build, an installer, or a Google Earth test. Those need the user's
+  laptop: `npm install`, then `npm run tauri dev` for the app and `npm run tauri build` for MSI/NSIS.
+* The basemap is OpenStreetMap raster tiles, so the map needs a connection; layers, selection and export
+  work offline, but the empty background does not. A tile cache through `geopoint://` (§9) is still open.
+
+Known gaps this entry leaves: polygon drawing in the UI (the backend accepts `Area::Polygon` already),
+per-dataset zoom memory, drawing lines and polygons rather than centres, CSV/XLSX export, and the
+capability report is only surfaced as a count in the dataset row.
