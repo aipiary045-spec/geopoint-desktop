@@ -105,6 +105,15 @@ struct ExportDto {
     length_m: f64,
 }
 
+/// One viewport answer, with the count so the UI can admit truncation.
+#[derive(Serialize)]
+struct MapViewDto {
+    collection: serde_json::Value,
+    matched: usize,
+    returned: usize,
+    truncated: bool,
+}
+
 #[tauri::command]
 fn import_kmz(state: State<'_, AppState>, path: String) -> Result<ImportDto, String> {
     let mut lib = state.library.lock().map_err(err)?;
@@ -210,23 +219,17 @@ fn map_shapes(
     min_lat: f64,
     max_lon: f64,
     max_lat: f64,
-    limit: usize,
-    max_vertices: usize,
-) -> Result<serde_json::Value, String> {
+    zoom: f64,
+) -> Result<MapViewDto, String> {
     let lib = state.library.lock().map_err(err)?;
-    let shapes = lib
-        .map_shapes(
-            dataset_id,
-            (min_lon, min_lat, max_lon, max_lat),
-            limit,
-            max_vertices,
-        )
+    let view = lib
+        .map_shapes_at_zoom(dataset_id, (min_lon, min_lat, max_lon, max_lat), zoom)
         .map_err(err)?;
 
     // One Feature per part so MapLibre can style polygons, lines and points
     // with three filters instead of understanding GeometryCollection.
     let mut features = Vec::new();
-    for shape in shapes {
+    for shape in &view.shapes {
         let name = shape.name.clone().unwrap_or_default();
         for part in &shape.parts {
             let geometry = match part {
@@ -250,7 +253,13 @@ fn map_shapes(
             }));
         }
     }
-    Ok(json!({ "type": "FeatureCollection", "features": features }))
+
+    Ok(MapViewDto {
+        collection: json!({ "type": "FeatureCollection", "features": features }),
+        matched: view.matched,
+        returned: view.shapes.len(),
+        truncated: view.truncated(),
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

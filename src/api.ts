@@ -62,6 +62,13 @@ export type FeatureCollection = {
   features: unknown[];
 };
 
+export interface MapView {
+  collection: FeatureCollection;
+  matched: number;
+  returned: number;
+  truncated: boolean;
+}
+
 function guard() {
   if (!isDesktop) {
     throw new Error("Choose a KMZ inside the GeoPoint desktop app.");
@@ -113,19 +120,17 @@ export async function exportArea(
 export async function mapShapes(
   datasetId: number,
   bbox: [number, number, number, number],
-  limit: number,
-  maxVertices: number,
-): Promise<FeatureCollection> {
+  zoom: number,
+): Promise<MapView> {
   guard();
   const [minLon, minLat, maxLon, maxLat] = bbox;
-  return invoke<FeatureCollection>("map_shapes", {
+  return invoke<MapView>("map_shapes", {
     datasetId,
     minLon,
     minLat,
     maxLon,
     maxLat,
-    limit,
-    maxVertices,
+    zoom,
   });
 }
 

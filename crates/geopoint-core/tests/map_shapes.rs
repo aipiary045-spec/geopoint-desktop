@@ -59,7 +59,8 @@ fn each_kind_of_geometry_arrives_with_its_own_shape() {
     let (_dir, store, dataset) = setup();
     let shapes = store
         .map_shapes(dataset, (-1.0, -1.0, 13.0, 13.0), 100, 100)
-        .unwrap();
+        .unwrap()
+        .shapes;
     assert_eq!(shapes.len(), 4);
 
     assert_eq!(
@@ -86,7 +87,8 @@ fn long_paths_are_strided_but_keep_their_end() {
     let (_dir, store, dataset) = setup();
     let shapes = store
         .map_shapes(dataset, (-1.0, -1.0, 13.0, 13.0), 100, 4)
-        .unwrap();
+        .unwrap()
+        .shapes;
     match &shape(&shapes, "Dense").parts[0] {
         MapGeometry::Line(points) => {
             assert!(points.len() <= 5, "{} points, cap was 4", points.len());
@@ -97,13 +99,31 @@ fn long_paths_are_strided_but_keep_their_end() {
 }
 
 #[test]
+fn a_cap_reports_how_many_features_it_left_out() {
+    let (_dir, store, dataset) = setup();
+    let full = store
+        .map_shapes(dataset, (-1.0, -1.0, 13.0, 13.0), 100, 100)
+        .unwrap();
+    assert_eq!(full.matched, 4);
+    assert!(!full.truncated(), "nothing was left out");
+
+    let capped = store
+        .map_shapes(dataset, (-1.0, -1.0, 13.0, 13.0), 2, 100)
+        .unwrap();
+    assert_eq!(capped.matched, 4, "the count ignores the cap");
+    assert_eq!(capped.shapes.len(), 2);
+    assert!(capped.truncated());
+}
+
+#[test]
 fn the_viewport_and_the_feature_cap_still_apply() {
     let (_dir, store, dataset) = setup();
     // The viewport prefilters by bounding box, deliberately: a road or a field
     // whose bbox meets the screen must be drawn even if its line is elsewhere.
     let shapes = store
         .map_shapes(dataset, (0.4, 0.4, 0.6, 0.6), 100, 100)
-        .unwrap();
+        .unwrap()
+        .shapes;
     let names: Vec<_> = shapes.iter().filter_map(|s| s.name.as_deref()).collect();
     assert!(names.contains(&"Pin"));
     assert_eq!(shapes.len(), 3, "{names:?}");
@@ -114,6 +134,7 @@ fn the_viewport_and_the_feature_cap_still_apply() {
 
     let capped = store
         .map_shapes(dataset, (-1.0, -1.0, 13.0, 13.0), 2, 100)
-        .unwrap();
+        .unwrap()
+        .shapes;
     assert_eq!(capped.len(), 2);
 }

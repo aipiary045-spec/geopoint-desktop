@@ -871,3 +871,25 @@ button remain unclicked here.
 Limits worth naming: 800 features × 160 vertices is a fixed cap, so a dense dataset at low zoom shows a
 coarse approximation with no warning that it was truncated; there is no geometry LOD by zoom, no
 threshold message, and polygon selection lives only in the UI state (it is not saved per dataset).
+
+### 2026-11-24 (lod) — the map now admits what it is not showing
+
+The fixed 800 × 160 cap from the previous entry could present a partial picture as a complete one.
+`Store::map_shapes` now returns `MapShapes { shapes, matched }`, where `matched` is a `COUNT(*)` over the
+same bbox query — counted, not fetched — and `truncated()` is simply `matched > shapes.len()`. The
+viewport answer carries that count to the UI, which draws an amber "Showing 600 of 12 431 features in
+view — zoom in for the rest." note over the map whenever it applies.
+
+Detail now follows zoom instead of a constant: `lod_for_zoom` (in `geopoint-app::view`) picks 200/32 at
+zoom < 5, 600/64 below 9, 1 200/120 below 12, and 2 500/240 above. The shell asks
+`map_shapes_at_zoom`, so the policy has one home and is unit-tested rather than duplicated in the UI.
+
+Verification: `cargo test --workspace` **113 passed** (new: a cap reports `matched` 4 with 2 returned and
+`truncated()` true; zoom bands are monotonic; far/near expectations; NaN and infinity fall back to the
+coarsest band); clippy `-D warnings` and `fmt --check` clean; `npm run build` passes; shell type-checks
+for `x86_64-pc-windows-gnu`. The banner has **not been seen rendered** — no window here.
+
+Honest edges: `matched` counts bbox overlaps, so it can exceed what is actually on screen near the edge
+of the viewport; it counts features with geometry, not features or parts drawn; the note says "features
+in view" which is slightly generous. There is still no way to page past the cap, and no density grid at
+continent scale, so zooming out to a whole country shows a sample plus the warning.

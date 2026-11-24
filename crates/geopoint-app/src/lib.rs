@@ -17,6 +17,7 @@
 //! believes it was given. Re-importing identical bytes reuses the existing
 //! dataset instead of duplicating it.
 pub mod area;
+pub mod view;
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
@@ -28,7 +29,7 @@ use geopoint_core::ingest::{ingest, IngestError};
 use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::measure::Totals;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
-use geopoint_core::store::{DatasetId, FeatureId, MapPoint, MapShape, Store, StoreError};
+use geopoint_core::store::{DatasetId, FeatureId, MapPoint, MapShapes, Store, StoreError};
 use geopoint_core::validate::{
     validate_clipped_export, validate_dataset_export, DatasetValidationError,
 };
@@ -219,10 +220,24 @@ impl Library {
         bbox: (f64, f64, f64, f64),
         feature_limit: usize,
         max_vertices: usize,
-    ) -> Result<Vec<MapShape>, LibraryError> {
+    ) -> Result<MapShapes, LibraryError> {
         Ok(self
             .store
             .map_shapes(dataset_id, bbox, feature_limit, max_vertices)?)
+    }
+
+    /// Drawable geometry at the detail appropriate to `zoom`.
+    ///
+    /// The map asks with a zoom rather than a limit so the policy lives in one
+    /// place: far out, fewer and coarser features; close in, more and finer.
+    pub fn map_shapes_at_zoom(
+        &self,
+        dataset_id: DatasetId,
+        bbox: (f64, f64, f64, f64),
+        zoom: f64,
+    ) -> Result<MapShapes, LibraryError> {
+        let lod = crate::view::lod_for_zoom(zoom);
+        self.map_shapes(dataset_id, bbox, lod.feature_limit, lod.max_vertices)
     }
 
     /// Feature centres inside a viewport, for drawing on the map.

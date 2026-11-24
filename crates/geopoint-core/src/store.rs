@@ -51,6 +51,22 @@ pub struct MapShape {
     pub parts: Vec<MapGeometry>,
 }
 
+/// One viewport answer: what was drawn, and whether it is everything.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapShapes {
+    pub shapes: Vec<MapShape>,
+    /// Features with geometry whose bbox meets the viewport, before the cap.
+    pub matched: usize,
+}
+
+impl MapShapes {
+    /// True when the viewport holds more than was sent, so the UI can say so
+    /// instead of showing an incomplete picture as if it were complete.
+    pub fn truncated(&self) -> bool {
+        self.matched > self.shapes.len()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FolderRow {
     pub id: i64,
@@ -730,11 +746,12 @@ impl Store {
         bbox: (f64, f64, f64, f64),
         feature_limit: usize,
         max_vertices: usize,
-    ) -> Result<Vec<MapShape>, StoreError> {
+    ) -> Result<MapShapes, StoreError> {
+        let matched = self.count_shapes(dataset_id, bbox)?;
         let points = self.map_points(dataset_id, bbox, feature_limit)?;
         let ids: Vec<FeatureId> = points.iter().map(|p| p.id).collect();
         let mut geometry = self.geometries_for(&ids)?;
-        Ok(points
+        let shapes: Vec<MapShape> = points
             .into_iter()
             .map(|p| {
                 let parts = geometry.remove(&p.id).unwrap_or_default();
@@ -745,7 +762,29 @@ impl Store {
                 }
             })
             .filter(|s| !s.parts.is_empty())
-            .collect())
+            .collect();
+        Ok(MapShapes { shapes, matched })
+    }
+
+    /// Features with geometry whose bbox meets the viewport, ignoring caps.
+    /// Counted rather than fetched so a huge viewport stays cheap.
+    pub fn count_shapes(
+        &self,
+        dataset_id: DatasetId,
+        bbox: (f64, f64, f64, f64),
+    ) -> Result<usize, StoreError> {
+        let (min_lon, min_lat, max_lon, max_lat) = bbox;
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM feature f
+             JOIN feature_bbox b ON b.id = f.id
+             WHERE f.dataset_id = ?1
+               AND b.min_lon <= ?2 AND b.max_lon >= ?3
+               AND b.min_lat <= ?4 AND b.max_lat >= ?5
+               AND EXISTS (SELECT 1 FROM geometry g WHERE g.feature_id = f.id)",
+            params![dataset_id, max_lon, min_lon, max_lat, min_lat],
+            |r| r.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     /// All feature ids in a dataset, without loading markup.

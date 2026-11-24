@@ -21,9 +21,6 @@ type Mode = "circle" | "draw";
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
 
-const SHAPE_LIMIT = 800;
-const MAX_VERTICES = 160;
-
 function ringOf(lon: number, lat: number, radiusM: number): [number, number][] {
   const dLat = radiusM / 111_320;
   const dLon = radiusM / (111_320 * Math.max(Math.cos((lat * Math.PI) / 180), 1e-6));
@@ -66,6 +63,11 @@ export default function App() {
   const [clip, setClip] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [viewInfo, setViewInfo] = useState<{
+    matched: number;
+    returned: number;
+    truncated: boolean;
+  } | null>(null);
 
   const setSource = useCallback((id: string, data: FeatureCollection) => {
     const source = map.current?.getSource(id);
@@ -80,13 +82,17 @@ export default function App() {
     if (!m || datasetId === null || !isDesktop) return;
     const b = m.getBounds();
     try {
-      const shapes = await mapShapes(
+      const view = await mapShapes(
         datasetId,
         [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
-        SHAPE_LIMIT,
-        MAX_VERTICES,
+        m.getZoom(),
       );
-      setSource("features", shapes);
+      setSource("features", view.collection);
+      setViewInfo({
+        matched: view.matched,
+        returned: view.returned,
+        truncated: view.truncated,
+      });
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     }
@@ -501,7 +507,15 @@ export default function App() {
         )}
       </aside>
 
-      <main className="map" ref={container} />
+      <div className="map">
+        <div className="map-canvas" ref={container} />
+        {viewInfo?.truncated && (
+          <p className="map-note">
+            Showing {viewInfo.returned.toLocaleString()} of{" "}
+            {viewInfo.matched.toLocaleString()} features in view — zoom in for the rest.
+          </p>
+        )}
+      </div>
     </div>
   );
 }

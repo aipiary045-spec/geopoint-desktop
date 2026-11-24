@@ -497,10 +497,11 @@ The hard constraint is the one in the brief: **do not load a large dataset into 
   honoured and the tile cache is under our control.
 
 **Implemented so far:** a bounded slice of this section. `map_shapes` returns points, lines and
-polygons (outer ring + holes) whose bbox meets the viewport, at most 800 features and 160 vertices per
-part, converted to GeoJSON in Rust; the basemap is direct OSM raster tiles in the web view. There is
-still no zoom-dependent LOD, no density grid, no viewport message when the cap truncates, and no
-`geopoint://` tile cache — those remain designs.
+polygons (outer ring + holes) whose bbox meets the viewport, converted to GeoJSON in Rust, with limits
+chosen from the zoom (`lod_for_zoom`: 200/32 far out to 2 500/240 close in) and a `matched` count so the
+UI can say "showing 600 of 12 431 in view" instead of showing a fraction silently. The basemap is still
+direct OSM raster tiles in the web view: no density grid, no `geopoint://` tile cache, no incremental
+paging past the cap, and no geometry filtering beyond the bbox.
 
 Progressive-loading budget (targets, to be measured): ≤ 8 000 features or ≤ 12 MB per response,
 p95 command latency ≤ 150 ms on a prepared index, and "no visible stall" while an import runs in the
