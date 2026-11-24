@@ -784,11 +784,18 @@ geometry, and the values are checked against a geometry measurement in
 | Preview 2 km (34,828 hits) | 411 ms | **348 ms** |
 | Preview 20 km (100,000 hits) | 1.19 s | **860 ms** |
 | Opening a v3 index | — | **1.53 s once**, then 3.7 ms |
+| Import with measurement skipped (lazy prototype) | — | 6.78 s, no faster |
 
-The import regression is real: measuring re-parses each coordinate string that ingest already parsed
-for the bounding box. If import speed turns out to matter more than drag responsiveness, the fix is to
-measure lazily on first preview instead of during import; the schema supports that with a `measured`
-flag, and it is not implemented.
+**Correction after testing my own explanation.** I first blamed the +24% on re-parsing coordinates.
+A lazy variant (measure on first preview, flagged per row) was built and measured: lazy import was
+**6.78 s** against **6.75 s** inline, i.e. the measurement computation costs nothing. The overhead is
+the five wider columns and their writes, which lazy mode still pays. Lazy mode was therefore removed
+rather than kept as dead complexity, and the ~1.2 s difference from the older 5.0 s baseline comes from
+other ingest work since then (capability reporting, extra columns), not from measuring.
+
+The practical reading: caching costs about 1 s per 100k features at import and saves 60-330 ms on every
+wide preview, which is the right trade for an interactive map but should be revisited if imports of
+500 MB files feel slow.
 
 **Migration:** opening a v3 index adds the columns and fills them from the indexed geometry, so nobody
 re-imports to get the feature. `a_pre_v4_index_is_migrated_and_measured_on_open` proves it by dropping
