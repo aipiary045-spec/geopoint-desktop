@@ -9,6 +9,7 @@
 //! tags and folder-level metadata, styles/schemas, and the document's namespace
 //! declarations.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ pub struct IngestReport {
     pub folders: usize,
     pub styles: usize,
     pub kml_bytes: u64,
+    /// Elements that were preserved verbatim but are not modelled, with counts.
+    pub unsupported: Vec<(String, i64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -240,6 +243,10 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     let mut style_open: Option<(String, String, usize)> = None;
     let mut styles: Vec<(String, String, String)> = Vec::new();
     let mut namespaces: Vec<(String, String)> = Vec::new();
+    let mut unsupported: HashMap<String, i64> = HashMap::new();
+    // Depth at which an unmodelled element opened; its descendants are part of
+    // that element, not separate findings.
+    let mut unsupported_depth: Option<usize> = None;
     let mut buf = Vec::new();
 
     loop {
@@ -273,6 +280,11 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                 // Number direct children of a container so sibling order
                 // survives into the index.
                 let child_pos = next_child_pos(&stack, &mut containers);
+
+                if unsupported_depth.is_none() && !is_modelled(&qname) {
+                    *unsupported.entry(qname.clone()).or_insert(0) += 1;
+                    unsupported_depth = Some(stack.len());
+                }
 
                 let kind = match local.as_str() {
                     "kml" => Kind::Kml,
@@ -409,6 +421,10 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     }
                 }
 
+                if unsupported_depth.is_none() && !is_modelled(&qname) {
+                    *unsupported.entry(qname.clone()).or_insert(0) += 1;
+                }
+
                 let pos = next_child_pos(&stack, &mut containers);
                 match local.as_str() {
                     "Style" | "StyleMap" | "Schema" if cap.is_none() && style_open.is_none() => {
@@ -495,6 +511,9 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
                     closed_kind,
                     Some(Kind::Document) | Some(Kind::Folder) | Some(Kind::Placemark)
                 );
+                if unsupported_depth == Some(stack.len()) {
+                    unsupported_depth = None;
+                }
 
                 if let Some((p, depth)) = pending {
                     if depth == stack.len() + 1 {
@@ -601,12 +620,87 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     let ns: Vec<String> = namespaces.iter().map(|(p, u)| format!("{p}={u}")).collect();
     store.set_namespaces(dataset_id, &ns.join("\n"))?;
     store.set_feature_count(dataset_id, report.features as i64)?;
+    let mut unsupported: Vec<(String, i64)> = unsupported.into_iter().collect();
+    unsupported.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    if !unsupported.is_empty() {
+        store.record_unsupported(dataset_id, &unsupported)?;
+    }
+    report.unsupported = unsupported;
     report.styles = styles.len();
     Ok(report)
 }
 
 /// Take the next sibling position from the enclosing container, if the element
 /// being opened is a direct child of one.
+/// Elements GeoPoint models, or deliberately carries as part of a model it
+/// understands (style internals, geometry hints). Anything else is preserved
+/// but reported as unsupported, so the user is never left guessing.
+fn is_modelled(qname: &str) -> bool {
+    const KNOWN: &[&str] = &[
+        "kml",
+        "Document",
+        "Folder",
+        "Placemark",
+        "name",
+        "description",
+        "address",
+        "Snippet",
+        "visibility",
+        "open",
+        "styleUrl",
+        "ExtendedData",
+        "Data",
+        "value",
+        "SchemaData",
+        "SimpleData",
+        "Schema",
+        "SimpleField",
+        "DisplayName",
+        "Style",
+        "StyleMap",
+        "Pair",
+        "key",
+        "IconStyle",
+        "LineStyle",
+        "PolyStyle",
+        "LabelStyle",
+        "BalloonStyle",
+        "ListStyle",
+        "Icon",
+        "href",
+        "color",
+        "colorMode",
+        "width",
+        "scale",
+        "heading",
+        "hotSpot",
+        "x",
+        "y",
+        "units",
+        "Point",
+        "LineString",
+        "LinearRing",
+        "Polygon",
+        "MultiGeometry",
+        "outerBoundaryIs",
+        "innerBoundaryIs",
+        "coordinates",
+        "altitudeMode",
+        "extrude",
+        "tessellate",
+        "TimeStamp",
+        "TimeSpan",
+        "when",
+        "begin",
+        "end",
+        "gx:Track",
+        "gx:MultiTrack",
+        "gx:coord",
+        "gx:angles",
+    ];
+    KNOWN.contains(&qname)
+}
+
 fn next_child_pos(stack: &[Kind], containers: &mut [ContainerFrame]) -> Option<i64> {
     match stack.last() {
         Some(Kind::Document) | Some(Kind::Folder) => {

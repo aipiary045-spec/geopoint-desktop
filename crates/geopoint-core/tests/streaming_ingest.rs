@@ -13,12 +13,19 @@ use zip::write::SimpleFileOptions;
 const ICON: &[u8] = b"\x89PNG\r\n\x1a\nicon";
 
 const KML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"
+     xmlns:vendor="urn:example:vendor">
   <Document>
     <name>Parcels</name>
     <Schema id="schema1" name="Parcel"><SimpleField name="owner" type="string"/></Schema>
     <Style id="shared"><IconStyle><Icon><href>files/icon.png</href></Icon></IconStyle></Style>
     <StyleMap id="map1"><Pair><key>normal</key><styleUrl>#shared</styleUrl></Pair></StyleMap>
+    <GroundOverlay>
+      <name>Drone photo</name>
+      <Icon><href>files/icon.png</href></Icon>
+      <LatLonBox><north>54</north><south>53</south><east>0</east><west>-2</west></LatLonBox>
+    </GroundOverlay>
+    <vendor:Widget kind="gauge"/>
     <Folder>
       <name>North</name>
       <description>Northern district</description>
@@ -203,6 +210,35 @@ fn every_feature_has_export_payload() {
     assert_eq!(one.len(), 2);
     assert_eq!(one[0].id, rows[0].id);
     assert_eq!(one[1].id, rows[2].id);
+}
+
+#[test]
+fn unsupported_elements_are_reported_without_inflating_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = fixture(dir.path());
+    let mut store = Store::open(&dir.path().join("lib.db")).unwrap();
+    let report = ingest(
+        &source,
+        &mut store,
+        &dir.path().join("scratch"),
+        "report",
+        &ArchiveLimits::default(),
+    )
+    .unwrap();
+
+    let names: Vec<&str> = report.unsupported.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"GroundOverlay"), "{names:?}");
+    assert!(names.contains(&"vendor:Widget"), "{names:?}");
+    // Children of an unmodelled element belong to it, not to the report.
+    assert!(!names.contains(&"LatLonBox"), "{names:?}");
+    assert!(!names.contains(&"north"), "{names:?}");
+    // Modelled elements are never listed.
+    assert!(!names.contains(&"Placemark"), "{names:?}");
+    assert!(!names.contains(&"coordinates"), "{names:?}");
+
+    // And the report survives in the index for the UI to show later.
+    let stored = store.unsupported(report.dataset_id).unwrap();
+    assert!(stored.iter().any(|(n, _)| n == "GroundOverlay"));
 }
 
 #[test]

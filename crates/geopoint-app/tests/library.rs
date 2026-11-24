@@ -10,6 +10,7 @@ const KML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
     <name>Sheds</name>
+    <GroundOverlay><name>Photo</name><LatLonBox><north>1</north></LatLonBox></GroundOverlay>
     <Style id="s"><IconStyle><Icon><href>files/icon.png</href></Icon></IconStyle></Style>
     <Folder><name>Yard</name>
       <Placemark id="a"><name>Shed A</name><Point><coordinates>0,0,0</coordinates></Point></Placemark>
@@ -129,6 +130,15 @@ fn search_then_export_validates_through_the_library() {
     assert_eq!(info.styles, 1);
     assert!(info.bounds.is_some());
     assert_eq!(info.sha256.as_deref(), Some(imported.sha256.as_str()));
+    assert!(
+        info.unsupported.iter().any(|(n, _)| n == "GroundOverlay"),
+        "{:?}",
+        info.unsupported
+    );
+    assert_eq!(
+        info.unsupported, imported.unsupported,
+        "report must match the import's"
+    );
 }
 
 #[test]

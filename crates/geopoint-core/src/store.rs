@@ -120,6 +120,14 @@ CREATE TABLE IF NOT EXISTS document_item (
   xml TEXT NOT NULL,
   PRIMARY KEY (dataset_id, position)
 );
+-- Elements GeoPoint preserves but does not model, with counts, so the import
+-- report can name them instead of staying silent about them.
+CREATE TABLE IF NOT EXISTS unsupported_element (
+  dataset_id INTEGER NOT NULL REFERENCES dataset(id) ON DELETE CASCADE,
+  qname TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (dataset_id, qname)
+);
 -- Folder-level metadata elements, kept in document order so they can be
 -- re-emitted at their original offsets rather than grouped at the top.
 CREATE TABLE IF NOT EXISTS folder_item (
@@ -794,6 +802,31 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    pub fn record_unsupported(
+        &mut self,
+        dataset_id: DatasetId,
+        items: &[(String, i64)],
+    ) -> Result<(), StoreError> {
+        for (qname, count) in items {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO unsupported_element(dataset_id, qname, count)
+                 VALUES(?1, ?2, ?3)",
+                params![dataset_id, qname, count],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Elements preserved but not modelled, most frequent first.
+    pub fn unsupported(&self, dataset_id: DatasetId) -> Result<Vec<(String, i64)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT qname, count FROM unsupported_element WHERE dataset_id = ?1
+             ORDER BY count DESC, qname",
+        )?;
+        let rows = stmt.query_map(params![dataset_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     pub fn style_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {

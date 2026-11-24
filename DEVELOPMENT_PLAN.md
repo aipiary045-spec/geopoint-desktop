@@ -1,6 +1,7 @@
 # GeoPoint — Development Plan
 
-**Status:** Phase 0 complete. No implementation started.
+**Status:** Phase 2 complete in the core, Phase 4 and 4B partial, no UI. Nothing verified on
+Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
 measured, limitations written down), and no phase starts until the previous one's exit criteria are met.
 
@@ -10,15 +11,15 @@ measured, limitations written down), and no phase starts until the previous one'
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` |
-| 1 | Tauri foundation, React shell, navigation, local database, storage root | Not started |
-| 2 | KMZ import, preservation, indexing, multiple datasets | **In progress** — parser, subset writer, round-trip validation, ZIP safety limits and SQLite/R\*Tree index implemented and tested on Linux; streaming ingest (memory) and UI not started |
-| 3 | Map, dataset layers, feature inspection | Not started |
-| 4 | Geographic search: GPS, address, radius, polygon, extraction | Not started |
-| 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | Not started (promoted from Phase 6: it is a primary purpose, not a reporting feature) |
-| 5 | Data Explorer, filtering, measurements | Not started |
-| 6 | Tabular and document exports: CSV, XLSX, PDF | Not started |
-| 7 | Windows installer, packaging, upgrade testing | Not started |
+| 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` (23 ADRs) |
+| 1 | Tauri foundation, React shell, navigation, local database, storage root | **Not started** — the build VM has no WebKitGTK/GTK headers and the account is not root, so a Tauri app cannot be compiled or verified there. Its backend exists: `crates/geopoint-app` holds the library, database and storage root. |
+| 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v3 index, ZIP safety limits, capability report. 100k features: 69 MB peak, 5.0 s; 400k: 258 MB, 21 s. No real KMZ has been tested. |
+| 3 | Map, dataset layers, feature inspection | **Not started** |
+| 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
+| 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Partial** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; clip-to-region not implemented |
+| 5 | Data Explorer, filtering, measurements | **Not started** — attributes are indexed, but there is no UI and no measurement code |
+| 6 | Tabular and document exports: CSV, XLSX, PDF | **Not started** |
+| 7 | Windows installer, packaging, upgrade testing | **Not started** — requires a Windows machine |
 
 ---
 
@@ -638,3 +639,19 @@ tested here. `Library` owns a root directory: `library.db`, `originals/`, `scrat
 account is not root, so a Tauri build cannot be compiled or verified at all. Scaffolding it now would
 add an unbuildable crate to the workspace, so the shell lands when it can be built; the application
 layer is designed to keep that shell thin.
+
+### 2026-11-24 (capability report) — what GeoPoint preserves but does not understand
+
+The brief requires unsupported elements to be identified, not merely kept. Ingest now counts every
+element outside the modelled subset, with the qname as written, and records the counts in
+`unsupported_element(dataset_id, qname, count)`. Descendants of an unmodelled element are attributed
+to it rather than reported separately, so `GroundOverlay` does not also produce `LatLonBox`, `north`
+and `south`. The report reaches the application layer as `ImportSummary::unsupported` and
+`DatasetInfo::unsupported`.
+
+The list is curated: it covers the KML structures GeoPoint parses plus style internals and geometry
+hints it deliberately carries. A name in the report means "preserved byte for byte, but GeoPoint
+cannot display, filter or edit it", which is the honest framing.
+
+**Tests:** 58 pass (14 unit, 9 streaming ingest, 7 selection, 3 database export, 12 subset export,
+6 hostile archive, 7 library).

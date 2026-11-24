@@ -60,6 +60,8 @@ pub struct ImportSummary {
     pub stored: PathBuf,
     /// True when these bytes were already imported and nothing was copied.
     pub deduplicated: bool,
+    /// Elements preserved verbatim but not modelled, most frequent first.
+    pub unsupported: Vec<(String, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +73,7 @@ pub struct DatasetInfo {
     pub styles: i64,
     pub sha256: Option<String>,
     pub bounds: Option<(f64, f64, f64, f64)>,
+    pub unsupported: Vec<(String, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +142,7 @@ impl Library {
                 sha256: sha,
                 stored,
                 deduplicated: true,
+                unsupported: self.store.unsupported(dataset_id)?,
             });
         }
 
@@ -180,6 +184,7 @@ impl Library {
             sha256: sha,
             stored,
             deduplicated: false,
+            unsupported: report.unsupported.clone(),
         })
     }
 
@@ -194,6 +199,7 @@ impl Library {
                 styles: self.store.style_count(id)?,
                 sha256: sha,
                 bounds: self.store.dataset_bounds(id)?,
+                unsupported: self.store.unsupported(id)?,
             });
         }
         Ok(out)
