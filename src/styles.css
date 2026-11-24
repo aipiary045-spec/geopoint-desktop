@@ -83,6 +83,19 @@ dl div { display: flex; justify-content: space-between; font-size: 12.5px; }
 dt { color: var(--muted); }
 dd { margin: 0; font-variant-numeric: tabular-nums; }
 
+.segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.seg {
+  background: #0b1017; color: var(--muted); border: 1px solid var(--line);
+  border-radius: 7px; padding: 7px 8px; font-size: 12px; cursor: pointer;
+}
+.seg.on { color: var(--text); border-color: var(--accent); background: rgba(45, 212, 191, 0.1); }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.ghost {
+  background: transparent; color: var(--text); border: 1px solid var(--line);
+  border-radius: 7px; padding: 7px 8px; font-size: 12px; cursor: pointer;
+}
+.ghost:disabled { opacity: 0.4; cursor: not-allowed; }
+
 .check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
 .check input { accent-color: var(--accent); }
 

@@ -6,8 +6,10 @@ use std::sync::Mutex;
 
 use geopoint_app::area::{Area, ExportMode};
 use geopoint_app::Library;
-use geopoint_core::search::Circle;
-use serde::Serialize;
+use geopoint_core::search::{Circle, Point};
+use geopoint_core::store::MapGeometry;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tauri::{Manager, State};
 
 struct AppState {
@@ -16,6 +18,38 @@ struct AppState {
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// What the UI picked: a radius around a point, or a drawn ring.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum AreaDto {
+    Circle {
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+    },
+    Polygon {
+        /// Drawing order, not closed; the core closes it.
+        ring: Vec<(f64, f64)>,
+    },
+}
+
+impl AreaDto {
+    fn to_area(&self) -> Area {
+        match self {
+            AreaDto::Circle { lon, lat, radius_m } => Area::Circle(Circle {
+                lon: *lon,
+                lat: *lat,
+                radius_m: *radius_m,
+            }),
+            AreaDto::Polygon { ring } => Area::Polygon(
+                ring.iter()
+                    .map(|&(lon, lat)| Point { lon, lat })
+                    .collect(),
+            ),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -71,15 +105,6 @@ struct ExportDto {
     length_m: f64,
 }
 
-#[derive(Serialize)]
-struct MapPointDto {
-    id: i64,
-    name: Option<String>,
-    lon: f64,
-    lat: f64,
-    geom_type: Option<String>,
-}
-
 #[tauri::command]
 fn import_kmz(state: State<'_, AppState>, path: String) -> Result<ImportDto, String> {
     let mut lib = state.library.lock().map_err(err)?;
@@ -117,13 +142,11 @@ fn list_datasets(state: State<'_, AppState>) -> Result<Vec<DatasetDto>, String> 
 fn preview_area(
     state: State<'_, AppState>,
     dataset_id: i64,
-    lon: f64,
-    lat: f64,
-    radius_m: f64,
+    area: AreaDto,
 ) -> Result<PreviewDto, String> {
     let lib = state.library.lock().map_err(err)?;
     let preview = lib
-        .preview_area(dataset_id, &Area::Circle(Circle { lon, lat, radius_m }))
+        .preview_area(dataset_id, &area.to_area())
         .map_err(err)?;
     Ok(PreviewDto {
         count: preview.count,
@@ -144,9 +167,7 @@ fn preview_area(
 fn export_area(
     state: State<'_, AppState>,
     dataset_id: i64,
-    lon: f64,
-    lat: f64,
-    radius_m: f64,
+    area: AreaDto,
     clip: bool,
     output: String,
 ) -> Result<ExportDto, String> {
@@ -159,7 +180,7 @@ fn export_area(
     let result = lib
         .export_area(
             dataset_id,
-            &Area::Circle(Circle { lon, lat, radius_m }),
+            &area.to_area(),
             mode,
             Path::new(&output),
             Some("Exported by GeoPoint".to_string()),
@@ -181,7 +202,8 @@ fn export_area(
 }
 
 #[tauri::command]
-fn map_points(
+#[allow(clippy::too_many_arguments)]
+fn map_shapes(
     state: State<'_, AppState>,
     dataset_id: i64,
     min_lon: f64,
@@ -189,21 +211,46 @@ fn map_points(
     max_lon: f64,
     max_lat: f64,
     limit: usize,
-) -> Result<Vec<MapPointDto>, String> {
+    max_vertices: usize,
+) -> Result<serde_json::Value, String> {
     let lib = state.library.lock().map_err(err)?;
-    let points = lib
-        .map_points(dataset_id, (min_lon, min_lat, max_lon, max_lat), limit)
+    let shapes = lib
+        .map_shapes(
+            dataset_id,
+            (min_lon, min_lat, max_lon, max_lat),
+            limit,
+            max_vertices,
+        )
         .map_err(err)?;
-    Ok(points
-        .into_iter()
-        .map(|p| MapPointDto {
-            id: p.id,
-            name: p.name,
-            lon: p.lon,
-            lat: p.lat,
-            geom_type: p.geom_type,
-        })
-        .collect())
+
+    // One Feature per part so MapLibre can style polygons, lines and points
+    // with three filters instead of understanding GeometryCollection.
+    let mut features = Vec::new();
+    for shape in shapes {
+        let name = shape.name.clone().unwrap_or_default();
+        for part in &shape.parts {
+            let geometry = match part {
+                MapGeometry::Point(lon, lat) => json!({
+                    "type": "Point",
+                    "coordinates": [lon, lat],
+                }),
+                MapGeometry::Line(path) => json!({
+                    "type": "LineString",
+                    "coordinates": path,
+                }),
+                MapGeometry::Polygon(rings) => json!({
+                    "type": "Polygon",
+                    "coordinates": rings,
+                }),
+            };
+            features.push(json!({
+                "type": "Feature",
+                "properties": { "id": shape.id, "name": name },
+                "geometry": geometry,
+            }));
+        }
+    }
+    Ok(json!({ "type": "FeatureCollection", "features": features }))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -224,7 +271,7 @@ pub fn run() {
             list_datasets,
             preview_area,
             export_area,
-            map_points
+            map_shapes
         ])
         .run(tauri::generate_context!())
         .expect("error while running GeoPoint");

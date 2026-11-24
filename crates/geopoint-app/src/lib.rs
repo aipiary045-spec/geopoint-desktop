@@ -28,7 +28,7 @@ use geopoint_core::ingest::{ingest, IngestError};
 use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::measure::Totals;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
-use geopoint_core::store::{DatasetId, FeatureId, MapPoint, Store, StoreError};
+use geopoint_core::store::{DatasetId, FeatureId, MapPoint, MapShape, Store, StoreError};
 use geopoint_core::validate::{
     validate_clipped_export, validate_dataset_export, DatasetValidationError,
 };
@@ -210,6 +210,19 @@ impl Library {
             });
         }
         Ok(out)
+    }
+
+    /// Drawable geometry inside a viewport, simplified and bounded.
+    pub fn map_shapes(
+        &self,
+        dataset_id: DatasetId,
+        bbox: (f64, f64, f64, f64),
+        feature_limit: usize,
+        max_vertices: usize,
+    ) -> Result<Vec<MapShape>, LibraryError> {
+        Ok(self
+            .store
+            .map_shapes(dataset_id, bbox, feature_limit, max_vertices)?)
     }
 
     /// Feature centres inside a viewport, for drawing on the map.

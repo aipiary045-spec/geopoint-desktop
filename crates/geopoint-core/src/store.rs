@@ -34,6 +34,23 @@ pub struct MapPoint {
     pub geom_type: Option<String>,
 }
 
+/// One drawable geometry part, small enough to send to the web view.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapGeometry {
+    Point(f64, f64),
+    Line(Vec<(f64, f64)>),
+    /// Outer ring first, then holes.
+    Polygon(Vec<Vec<(f64, f64)>>),
+}
+
+/// A feature as the map draws it: its parts, capped and simplified.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapShape {
+    pub id: FeatureId,
+    pub name: Option<String>,
+    pub parts: Vec<MapGeometry>,
+}
+
 #[derive(Debug, Clone)]
 pub struct FolderRow {
     pub id: i64,
@@ -701,6 +718,36 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// Feature geometry for the map, simplified and bounded.
+    ///
+    /// Only features whose bbox meets the viewport are considered, at most
+    /// `feature_limit` of them, and each part keeps at most `max_vertices`
+    /// vertices (plus its end point, so rings stay closed). This is the
+    /// difference between "where the data is" and "what it looks like".
+    pub fn map_shapes(
+        &self,
+        dataset_id: DatasetId,
+        bbox: (f64, f64, f64, f64),
+        feature_limit: usize,
+        max_vertices: usize,
+    ) -> Result<Vec<MapShape>, StoreError> {
+        let points = self.map_points(dataset_id, bbox, feature_limit)?;
+        let ids: Vec<FeatureId> = points.iter().map(|p| p.id).collect();
+        let mut geometry = self.geometries_for(&ids)?;
+        Ok(points
+            .into_iter()
+            .map(|p| {
+                let parts = geometry.remove(&p.id).unwrap_or_default();
+                MapShape {
+                    id: p.id,
+                    name: p.name,
+                    parts: shape_parts(&parts, max_vertices),
+                }
+            })
+            .filter(|s| !s.parts.is_empty())
+            .collect())
+    }
+
     /// All feature ids in a dataset, without loading markup.
     pub fn feature_ids(&self, dataset_id: DatasetId) -> Result<Vec<FeatureId>, StoreError> {
         let mut stmt = self
@@ -1104,6 +1151,72 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, S
         }
     }
     Ok(false)
+}
+
+/// Turn stored geometry rows into drawable parts.
+///
+/// `outer` starts a polygon, `inner` adds a hole to it, and any other role is a
+/// point (one coordinate) or a path (more). A hole with no outer ring is drawn
+/// as a path rather than dropped, so nothing disappears silently.
+fn shape_parts(rows: &[GeometryRow], max_vertices: usize) -> Vec<MapGeometry> {
+    let mut out = Vec::new();
+    let mut polygon: Option<Vec<Vec<(f64, f64)>>> = None;
+
+    fn flush(out: &mut Vec<MapGeometry>, polygon: &mut Option<Vec<Vec<(f64, f64)>>>) {
+        if let Some(rings) = polygon.take() {
+            out.push(MapGeometry::Polygon(rings));
+        }
+    }
+
+    for (_, role, coords) in rows {
+        let xy: Vec<(f64, f64)> = crate::search::parse_coords(coords)
+            .into_iter()
+            .map(|p| (p.lon, p.lat))
+            .collect();
+        match role.as_str() {
+            "outer" => {
+                flush(&mut out, &mut polygon);
+                polygon = Some(vec![simplify(&xy, max_vertices, true)]);
+            }
+            "inner" => match polygon.as_mut() {
+                Some(rings) => rings.push(simplify(&xy, max_vertices, true)),
+                None => out.push(MapGeometry::Line(simplify(&xy, max_vertices, false))),
+            },
+            _ => {
+                flush(&mut out, &mut polygon);
+                match xy.len() {
+                    0 => {}
+                    1 => out.push(MapGeometry::Point(xy[0].0, xy[0].1)),
+                    _ => out.push(MapGeometry::Line(simplify(&xy, max_vertices, false))),
+                }
+            }
+        }
+    }
+    flush(&mut out, &mut polygon);
+    out
+}
+
+/// Keep at most `max` vertices by striding, always keeping the last point.
+/// Rings are closed afterwards, because a strided ring can lose its closure.
+fn simplify(points: &[(f64, f64)], max: usize, ring: bool) -> Vec<(f64, f64)> {
+    if points.len() <= max || max < 2 {
+        return points.to_vec();
+    }
+    let stride = points.len().div_ceil(max);
+    let mut out: Vec<(f64, f64)> = points.iter().step_by(stride).copied().collect();
+    if let (Some(&last), Some(&kept)) = (points.last(), out.last()) {
+        if kept != last {
+            out.push(last);
+        }
+    }
+    if ring {
+        if let Some(&first) = out.first() {
+            if out.last() != Some(&first) {
+                out.push(first);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

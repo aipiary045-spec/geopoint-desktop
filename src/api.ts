@@ -53,13 +53,14 @@ export interface ExportResult {
   length_m: number;
 }
 
-export interface MapPoint {
-  id: number;
-  name: string | null;
-  lon: number;
-  lat: number;
-  geom_type: string | null;
-}
+export type AreaSpec =
+  | { kind: "circle"; lon: number; lat: number; radiusM: number }
+  | { kind: "polygon"; ring: [number, number][] };
+
+export type FeatureCollection = {
+  type: "FeatureCollection";
+  features: unknown[];
+};
 
 function guard() {
   if (!isDesktop) {
@@ -84,19 +85,15 @@ export async function importKmz(): Promise<ImportResult | null> {
 
 export async function previewArea(
   datasetId: number,
-  lon: number,
-  lat: number,
-  radiusM: number,
+  area: AreaSpec,
 ): Promise<Preview> {
   guard();
-  return invoke<Preview>("preview_area", { datasetId, lon, lat, radiusM });
+  return invoke<Preview>("preview_area", { datasetId, area });
 }
 
 export async function exportArea(
   datasetId: number,
-  lon: number,
-  lat: number,
-  radiusM: number,
+  area: AreaSpec,
   clip: boolean,
 ): Promise<ExportResult | null> {
   guard();
@@ -107,28 +104,28 @@ export async function exportArea(
   if (typeof path !== "string") return null;
   return invoke<ExportResult>("export_area", {
     datasetId,
-    lon,
-    lat,
-    radiusM,
+    area,
     clip,
     output: path,
   });
 }
 
-export async function mapPoints(
+export async function mapShapes(
   datasetId: number,
   bbox: [number, number, number, number],
   limit: number,
-): Promise<MapPoint[]> {
+  maxVertices: number,
+): Promise<FeatureCollection> {
   guard();
   const [minLon, minLat, maxLon, maxLat] = bbox;
-  return invoke<MapPoint[]>("map_points", {
+  return invoke<FeatureCollection>("map_shapes", {
     datasetId,
     minLon,
     minLat,
     maxLon,
     maxLat,
     limit,
+    maxVertices,
   });
 }
 

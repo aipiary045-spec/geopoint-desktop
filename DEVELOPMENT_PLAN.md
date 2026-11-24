@@ -847,3 +847,27 @@ Verification, and what it does not cover:
 Known gaps this entry leaves: polygon drawing in the UI (the backend accepts `Area::Polygon` already),
 per-dataset zoom memory, drawing lines and polygons rather than centres, CSV/XLSX export, and the
 capability report is only surfaced as a count in the dataset row.
+
+### 2026-11-24 (shapes) — the map draws geometry, and the area can be drawn
+
+Two gaps closed. `Store::map_shapes` reads the indexed coordinate text, turns `outer`/`inner` roles into
+polygon rings and every other role into a point (one coordinate) or a path, striding long parts down to
+a vertex cap while keeping the last point and re-closing rings. The shell converts each part to GeoJSON
+(`Feature` per part, so MapLibre filters by geometry type instead of parsing a GeometryCollection) and
+the map now has fill, line and point layers over one source. A hole with no outer ring is drawn as a
+path rather than dropped.
+
+The area picker gained a **Draw area** mode: click to add corners, undo the last one, clear, and the
+preview/export use `Area::Polygon` — the core already supported it. Radius mode is unchanged. Cutting a
+drawn area to the boundary still requires a convex ring; the panel says so when the clip switch is on,
+and the core refuses concave rings with a message instead of guessing.
+
+Verification: `cargo test --workspace` 109 passed (3 new in `crates/geopoint-core/tests/map_shapes.rs`:
+every geometry kind survives, long paths are strided with their end intact, viewport and feature caps
+apply); clippy `-D warnings` and `fmt --check` clean; `npm run build` passes; the shell type-checks for
+`x86_64-pc-windows-gnu`. **Still not run in a window** — the map layers, the draw tool and the export
+button remain unclicked here.
+
+Limits worth naming: 800 features × 160 vertices is a fixed cap, so a dense dataset at low zoom shows a
+coarse approximation with no warning that it was truncated; there is no geometry LOD by zoom, no
+threshold message, and polygon selection lives only in the UI state (it is not saved per dataset).

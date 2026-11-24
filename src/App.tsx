@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
+  AreaSpec,
   Dataset,
   ExportResult,
+  FeatureCollection,
   Preview,
   exportArea,
   formatArea,
@@ -11,14 +13,18 @@ import {
   importKmz,
   isDesktop,
   listDatasets,
-  mapPoints,
+  mapShapes,
   previewArea,
 } from "./api";
 
-type Collection = { type: "FeatureCollection"; features: unknown[] };
-const empty = (): Collection => ({ type: "FeatureCollection", features: [] });
+type Mode = "circle" | "draw";
 
-function circleFeature(lon: number, lat: number, radiusM: number): Collection {
+const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
+
+const SHAPE_LIMIT = 800;
+const MAX_VERTICES = 160;
+
+function ringOf(lon: number, lat: number, radiusM: number): [number, number][] {
   const dLat = radiusM / 111_320;
   const dLon = radiusM / (111_320 * Math.max(Math.cos((lat * Math.PI) / 180), 1e-6));
   const ring: [number, number][] = [];
@@ -26,10 +32,19 @@ function circleFeature(lon: number, lat: number, radiusM: number): Collection {
     const a = (i / 72) * Math.PI * 2;
     ring.push([lon + dLon * Math.cos(a), lat + dLat * Math.sin(a)]);
   }
+  return ring;
+}
+
+function polygonOf(ring: [number, number][]): FeatureCollection | null {
+  if (ring.length < 3) return null;
   return {
     type: "FeatureCollection",
     features: [
-      { type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [ring] } },
+      {
+        type: "Feature",
+        properties: {},
+        geometry: { type: "Polygon", coordinates: [[...ring, ring[0]]] },
+      },
     ],
   };
 }
@@ -38,43 +53,40 @@ export default function App() {
   const container = useRef<HTMLDivElement | null>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const selectedRef = useRef<number | null>(null);
+  const modeRef = useRef<Mode>("circle");
 
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [center, setCenter] = useState<[number, number]>([-1.5, 53.4]);
   const [radius, setRadius] = useState(2000);
+  const [mode, setMode] = useState<Mode>("circle");
+  const [ring, setRing] = useState<[number, number][]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [clip, setClip] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
-  const setSource = useCallback((id: string, data: Collection) => {
+  const setSource = useCallback((id: string, data: FeatureCollection) => {
     const source = map.current?.getSource(id);
     if (source && "setData" in source) {
       (source as maplibregl.GeoJSONSource).setData(data as never);
     }
   }, []);
 
-  const loadPoints = useCallback(async () => {
+  const loadShapes = useCallback(async () => {
     const m = map.current;
     const datasetId = selectedRef.current;
     if (!m || datasetId === null || !isDesktop) return;
     const b = m.getBounds();
     try {
-      const points = await mapPoints(
+      const shapes = await mapShapes(
         datasetId,
         [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
-        3000,
+        SHAPE_LIMIT,
+        MAX_VERTICES,
       );
-      setSource("features", {
-        type: "FeatureCollection",
-        features: points.map((p) => ({
-          type: "Feature",
-          properties: { name: p.name ?? "", kind: p.geom_type ?? "" },
-          geometry: { type: "Point", coordinates: [p.lon, p.lat] },
-        })),
-      });
+      setSource("features", shapes);
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     }
@@ -105,47 +117,89 @@ export default function App() {
     m.on("load", () => {
       m.addSource("features", { type: "geojson", data: empty() as never });
       m.addLayer({
-        id: "features",
+        id: "features-fill",
+        type: "fill",
+        source: "features",
+        filter: ["==", ["geometry-type"], "Polygon"],
+        paint: { "fill-color": "#2dd4bf", "fill-opacity": 0.18 },
+      });
+      m.addLayer({
+        id: "features-line",
+        type: "line",
+        source: "features",
+        filter: ["in", ["geometry-type"], ["literal", ["LineString", "Polygon"]]],
+        paint: { "line-color": "#2dd4bf", "line-width": 1.2, "line-opacity": 0.85 },
+      });
+      m.addLayer({
+        id: "features-points",
         type: "circle",
         source: "features",
+        filter: ["==", ["geometry-type"], "Point"],
         paint: {
-          "circle-radius": 4,
+          "circle-radius": 3.5,
           "circle-color": "#2dd4bf",
-          "circle-opacity": 0.8,
+          "circle-opacity": 0.85,
           "circle-stroke-width": 1,
           "circle-stroke-color": "#0b1017",
         },
       });
+
       m.addSource("area", { type: "geojson", data: empty() as never });
       m.addLayer({
         id: "area-fill",
         type: "fill",
         source: "area",
-        paint: { "fill-color": "#2dd4bf", "fill-opacity": 0.12 },
+        paint: { "fill-color": "#fbbf24", "fill-opacity": 0.1 },
       });
       m.addLayer({
         id: "area-line",
         type: "line",
         source: "area",
-        paint: { "line-color": "#5eead4", "line-width": 1.5, "line-dasharray": [2, 2] },
+        paint: { "line-color": "#fbbf24", "line-width": 2, "line-dasharray": [2, 1.5] },
       });
-      void loadPoints();
+      void loadShapes();
     });
 
-    m.on("click", (e) => setCenter([e.lngLat.lng, e.lngLat.lat]));
-    m.on("moveend", () => void loadPoints());
+    m.on("click", (e) => {
+      if (modeRef.current === "draw") {
+        setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
+      } else {
+        setCenter([e.lngLat.lng, e.lngLat.lat]);
+      }
+    });
+    m.on("moveend", () => void loadShapes());
 
     return () => {
       m.remove();
       map.current = null;
     };
-  }, [loadPoints]);
+  }, [loadShapes]);
 
-  // The prefix circle is drawn from app state, so it follows the coordinate
-  // fields as well as clicks on the map.
   useEffect(() => {
-    setSource("area", circleFeature(center[0], center[1], radius));
-  }, [center, radius, setSource]);
+    modeRef.current = mode;
+    if (mode === "circle") setRing([]);
+  }, [mode]);
+
+  // The selection outline follows the fields, the slider and the drawn ring.
+  useEffect(() => {
+    const shape =
+      mode === "draw"
+        ? polygonOf(ring)
+        : {
+            type: "FeatureCollection" as const,
+            features: [
+              {
+                type: "Feature",
+                properties: {},
+                geometry: {
+                  type: "Polygon",
+                  coordinates: [ringOf(center[0], center[1], radius)],
+                },
+              },
+            ],
+          };
+    setSource("area", shape ?? empty());
+  }, [mode, ring, center, radius, setSource]);
 
   useEffect(() => {
     if (selected === null) return;
@@ -162,25 +216,35 @@ export default function App() {
         { padding: 60, duration: 0 },
       );
     }
-    void loadPoints();
-  }, [selected, datasets, loadPoints]);
+    void loadShapes();
+  }, [selected, datasets, loadShapes]);
+
+  const area: AreaSpec =
+    mode === "draw"
+      ? { kind: "polygon", ring }
+      : { kind: "circle", lon: center[0], lat: center[1], radiusM: radius };
+
+  const areaReady =
+    mode === "circle" || (ring.length >= 3 && area.kind === "polygon");
 
   // Preview is the whole point: know before writing.
   useEffect(() => {
-    if (selected === null || !isDesktop) {
+    if (selected === null || !isDesktop || !areaReady) {
       setPreview(null);
       return;
     }
     const id = selected;
+    const spec = area;
     const timer = window.setTimeout(async () => {
       try {
-        setPreview(await previewArea(id, center[0], center[1], radius));
+        setPreview(await previewArea(id, spec));
       } catch (e) {
         setStatus(e instanceof Error ? e.message : String(e));
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [selected, center, radius]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, areaReady, mode, center, radius, ring]);
 
   const refreshDatasets = async () => {
     if (!isDesktop) return;
@@ -224,7 +288,7 @@ export default function App() {
     setStatus(null);
     setResult(null);
     try {
-      const out = await exportArea(selected, center[0], center[1], radius, clip);
+      const out = await exportArea(selected, area, clip);
       if (out) {
         setResult(out);
         setStatus(
@@ -287,55 +351,96 @@ export default function App() {
 
         <section>
           <h2>Area</h2>
-          <div className="grid2">
-            <label>
-              Longitude
-              <input
-                type="number"
-                step="0.0001"
-                value={center[0]}
-                onChange={(e) => setCenter([Number(e.target.value), center[1]])}
-              />
-            </label>
-            <label>
-              Latitude
-              <input
-                type="number"
-                step="0.0001"
-                value={center[1]}
-                onChange={(e) => setCenter([center[0], Number(e.target.value)])}
-              />
-            </label>
+          <div className="segmented">
+            <button
+              className={mode === "circle" ? "seg on" : "seg"}
+              onClick={() => setMode("circle")}
+            >
+              Radius
+            </button>
+            <button
+              className={mode === "draw" ? "seg on" : "seg"}
+              onClick={() => setMode("draw")}
+            >
+              Draw area
+            </button>
           </div>
-          <label>
-            Radius
-            <div className="radius">
-              <input
-                type="range"
-                min={100}
-                max={50000}
-                step={100}
-                value={radius}
-                onChange={(e) => setRadius(Number(e.target.value))}
-              />
-              <input
-                type="number"
-                min={10}
-                step={100}
-                value={radius}
-                onChange={(e) => setRadius(Number(e.target.value))}
-              />
-            </div>
-          </label>
-          <p className="hint">Click the map to move the centre.</p>
+
+          {mode === "circle" ? (
+            <>
+              <div className="grid2">
+                <label>
+                  Longitude
+                  <input
+                    type="number"
+                    step="0.0001"
+                    value={center[0]}
+                    onChange={(e) => setCenter([Number(e.target.value), center[1]])}
+                  />
+                </label>
+                <label>
+                  Latitude
+                  <input
+                    type="number"
+                    step="0.0001"
+                    value={center[1]}
+                    onChange={(e) => setCenter([center[0], Number(e.target.value)])}
+                  />
+                </label>
+              </div>
+              <label>
+                Radius
+                <div className="radius">
+                  <input
+                    type="range"
+                    min={100}
+                    max={50000}
+                    step={100}
+                    value={radius}
+                    onChange={(e) => setRadius(Number(e.target.value))}
+                  />
+                  <input
+                    type="number"
+                    min={10}
+                    step={100}
+                    value={radius}
+                    onChange={(e) => setRadius(Number(e.target.value))}
+                  />
+                </div>
+              </label>
+              <p className="hint">Click the map to move the centre.</p>
+            </>
+          ) : (
+            <>
+              <p className="hint">
+                Click the map to add corners. {ring.length} point
+                {ring.length === 1 ? "" : "s"} so far
+                {ring.length < 3 ? " — at least 3 needed." : "."}
+              </p>
+              <div className="row2">
+                <button
+                  className="ghost"
+                  onClick={() => setRing((r) => r.slice(0, -1))}
+                  disabled={ring.length === 0}
+                >
+                  Undo point
+                </button>
+                <button className="ghost" onClick={() => setRing([])} disabled={ring.length === 0}>
+                  Clear
+                </button>
+              </div>
+            </>
+          )}
         </section>
 
         <section className="preview">
           <h2>In this area</h2>
           {!current ? (
             <p className="hint">Import a KMZ to begin.</p>
+          ) : !areaReady ? (
+            <p className="hint">Add at least three corners to see a preview.</p>
           ) : preview === null ? (
-            <p className="hint">Move the map or the fields…</p>
+            <p className="hint">Measuring…</p>
           ) : (
             <>
               <p className="big">{preview.count.toLocaleString()}</p>
@@ -374,11 +479,12 @@ export default function App() {
           </label>
           <p className="hint">
             Off: features that cross the edge arrive complete, so nothing is lost.
+            {mode === "draw" && clip && " The drawn area must be convex."}
           </p>
           <button
             className="primary"
             onClick={onExport}
-            disabled={!isDesktop || selected === null || busy !== null}
+            disabled={!isDesktop || selected === null || !areaReady || busy !== null}
           >
             Export area as KMZ…
           </button>
