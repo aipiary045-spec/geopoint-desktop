@@ -72,8 +72,10 @@ exec "$CROSS/usr/bin/x86_64-w64-mingw32-gcc-posix" -L "$SHIM" "\$@"
 EOF
 chmod +x "$SHIM/link-gcc"
 
-# The frontend is embedded at compile time, so it must be built first.
+# The frontend is embedded at compile time, so it must be built first, and the
+# app crate must recompile even if cargo does not watch dist/ for changes.
 (cd "$ROOT" && npm run build)
+touch "$ROOT/src-tauri/build.rs"
 
 export PATH="$CROSS/usr/bin:$HOME/.cargo/bin:/usr/bin:/bin"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$SHIM/link-gcc"
