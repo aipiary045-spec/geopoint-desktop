@@ -2,10 +2,8 @@
 //!
 //! Usage: bench_preview <db> <lon> <lat> <radius_m>
 
-use std::collections::HashMap;
 use std::time::Instant;
 
-use geopoint_core::measure::{measure_feature, Totals};
 use geopoint_core::search::{select_circle, Circle};
 use geopoint_core::store::Store;
 
@@ -16,7 +14,9 @@ fn main() {
     let lat: f64 = args[3].parse().unwrap();
     let radius: f64 = args[4].parse().unwrap();
 
+    let t_open = Instant::now();
     let store = Store::open(std::path::Path::new(db)).expect("open");
+    println!("open_ms    {:.1}", t_open.elapsed().as_secs_f64() * 1000.0);
     let dataset = store.list_datasets().expect("datasets")[0].0;
 
     let t0 = Instant::now();
@@ -38,11 +38,7 @@ fn main() {
     let names_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     let t2 = Instant::now();
-    let mut geometry: HashMap<_, _> = store.geometries_for(&ids).expect("geometry");
-    let mut totals = Totals::default();
-    for id in &ids {
-        totals.add(measure_feature(&geometry.remove(id).unwrap_or_default()));
-    }
+    let totals = store.totals_for(&ids).expect("totals");
     let measure_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
     println!("hits       {}", ids.len());

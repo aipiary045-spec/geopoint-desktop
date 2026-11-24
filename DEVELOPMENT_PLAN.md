@@ -42,7 +42,7 @@ by `crates/geopoint-app/tests/area.rs`:
 | Proof it is intact | re-imported and diffed before the summary returns | `summary.validation_ok` |
 | Nothing left to guess | `NothingSelected` when the area is empty; `clipped_away` and warnings when clipping removes geometry | `an_area_with_nothing_in_it_says_so` |
 | Know before writing | `preview_area` returns the exact count plus up to five names and an unnamed count, writing no file | `a_preview_counts_the_area_and_names_a_few_features`, `a_preview_caps_the_sample_and_counts_unnamed_features` |
-| Know how much land and road | `preview_area().totals` gives polygon area (holes subtracted), line length and geometry counts | `a_preview_reports_land_area_and_road_length` |
+| Know how much land and road | `preview_area().totals` gives polygon area (holes subtracted), line length and geometry counts, read from measurements cached at import | `a_preview_reports_land_area_and_road_length`, `cached_totals_match_the_geometry` |
 | Know what you got | `ExportSummary::totals` is measured on the re-imported file, so it describes the export, not the selection | same test compares preview totals with export totals |
 
 **The one decision the user must make:** features that *cross* the boundary. `ExportMode::WholeFeatures`
@@ -768,3 +768,28 @@ says it is yet.
 which is measured on the **re-imported output**, not on the selection. That matters for clipping: a
 clipped export reports the land and road inside the boundary, which is not the same as what was
 selected. The tree-based `validate_subset` has no index, so its totals are `None`.
+
+### 2026-11-24 (schema v4) — measurements cached at import
+
+`feature` now carries `area_m2`, `length_m`, `has_polygon`, `has_line`, `has_point`, filled during the
+insert itself from the parts already in hand. Previews read them with one SQL sum instead of parsing
+geometry, and the values are checked against a geometry measurement in
+`crates/geopoint-core/tests/measurements.rs`.
+
+**What it cost and what it bought (100k fixture):**
+
+| | Before | After |
+|---|---|---|
+| Import | 5.0 s / 69 MB | **6.2 s / 69 MB** (+24%) |
+| Preview 2 km (34,828 hits) | 411 ms | **348 ms** |
+| Preview 20 km (100,000 hits) | 1.19 s | **860 ms** |
+| Opening a v3 index | — | **1.53 s once**, then 3.7 ms |
+
+The import regression is real: measuring re-parses each coordinate string that ingest already parsed
+for the bounding box. If import speed turns out to matter more than drag responsiveness, the fix is to
+measure lazily on first preview instead of during import; the schema supports that with a `measured`
+flag, and it is not implemented.
+
+**Migration:** opening a v3 index adds the columns and fills them from the indexed geometry, so nobody
+re-imports to get the feature. `a_pre_v4_index_is_migrated_and_measured_on_open` proves it by dropping
+the columns, setting `user_version` to 3 and reopening.

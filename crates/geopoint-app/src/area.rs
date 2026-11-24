@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use geopoint_core::clip::{ClipError, ClipRegion};
-use geopoint_core::measure::{measure_feature, Totals};
+use geopoint_core::measure::Totals;
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::DatasetId;
 
@@ -148,14 +148,9 @@ impl Library {
         names.sort();
         names.truncate(PREVIEW_SAMPLE);
 
-        // Measure from the indexed geometry, not the raw markup: a preview must
-        // stay cheap even when the area holds most of the dataset.
-        let mut geometry = self.store.geometries_for(&ids)?;
-        let mut totals = Totals::default();
-        for id in &ids {
-            let parts = geometry.remove(id).unwrap_or_default();
-            totals.add(measure_feature(&parts));
-        }
+        // Cached at import, so a wide preview is a SQL sum rather than a
+        // geometry parse.
+        let totals = self.store.totals_for(&ids)?;
 
         Ok(AreaPreview {
             count: ids.len(),

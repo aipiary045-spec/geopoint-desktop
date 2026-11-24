@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::tree::{Feature, Index};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub type DatasetId = i64;
 pub type FeatureId = i64;
@@ -110,7 +110,12 @@ CREATE TABLE IF NOT EXISTS feature (
   centroid_lon REAL, centroid_lat REAL,
   time_begin TEXT, time_end TEXT,
   raw_xml TEXT,
-  position INTEGER NOT NULL DEFAULT 0
+  position INTEGER NOT NULL DEFAULT 0,
+  area_m2 REAL NOT NULL DEFAULT 0,
+  length_m REAL NOT NULL DEFAULT 0,
+  has_polygon INTEGER NOT NULL DEFAULT 0,
+  has_line INTEGER NOT NULL DEFAULT 0,
+  has_point INTEGER NOT NULL DEFAULT 0
 );
 -- Document-level elements GeoPoint does not model (overlays, NetworkLinks,
 -- LookAt, vendor elements), kept in document order for re-export.
@@ -184,8 +189,27 @@ impl Store {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))?;
         conn.execute_batch(SCHEMA)?;
+        // v4 added cached measurements. An index built by v3 has the table but
+        // not the columns, and rebuilding is cheaper than asking the user to
+        // re-import: the geometry is already indexed.
+        let migrated = !column_exists(&conn, "feature", "area_m2")?;
+        if migrated {
+            conn.execute_batch(
+                "ALTER TABLE feature ADD COLUMN area_m2 REAL NOT NULL DEFAULT 0;
+                 ALTER TABLE feature ADD COLUMN length_m REAL NOT NULL DEFAULT 0;
+                 ALTER TABLE feature ADD COLUMN has_polygon INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE feature ADD COLUMN has_line INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE feature ADD COLUMN has_point INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(Self { conn })
+        let mut store = Self { conn };
+        // Only a migrated index needs filling; a fresh one is filled as it
+        // ingests, and re-measuring on every open would make opening O(dataset).
+        if migrated {
+            store.fill_missing_measurements()?;
+        }
+        Ok(store)
     }
 
     pub fn schema_version(&self) -> Result<i64, StoreError> {
@@ -544,6 +568,90 @@ impl Store {
     }
 
     /// Features in document order, optionally restricted to a set of ids.
+    /// Store cached measurements for features, in one transaction.
+    pub fn set_measurements(
+        &mut self,
+        updates: &[(FeatureId, crate::measure::Totals)],
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE feature SET area_m2 = ?1, length_m = ?2, has_polygon = ?3,
+                 has_line = ?4, has_point = ?5 WHERE id = ?6",
+            )?;
+            for (id, t) in updates {
+                stmt.execute(params![
+                    t.area_m2,
+                    t.length_m,
+                    t.polygons as i64,
+                    t.lines as i64,
+                    t.points as i64,
+                    id
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sum cached measurements over a selection, without touching geometry.
+    pub fn totals_for(&self, ids: &[FeatureId]) -> Result<crate::measure::Totals, StoreError> {
+        let mut totals = crate::measure::Totals::default();
+        for chunk in ids.chunks(400) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT COALESCE(SUM(area_m2), 0), COALESCE(SUM(length_m), 0),
+                        COALESCE(SUM(has_polygon), 0), COALESCE(SUM(has_line), 0),
+                        COALESCE(SUM(has_point), 0)
+                 FROM feature WHERE id IN ({marks})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let params: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            let (area, length, polygons, lines, points) =
+                stmt.query_row(params.as_slice(), |r| {
+                    Ok((
+                        r.get::<_, f64>(0)?,
+                        r.get::<_, f64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                    ))
+                })?;
+            totals.area_m2 += area;
+            totals.length_m += length;
+            totals.polygons += polygons as usize;
+            totals.lines += lines as usize;
+            totals.points += points as usize;
+        }
+        Ok(totals)
+    }
+
+    /// Recompute cached measurements for features that have none, which is how
+    /// an index created before v4 catches up.
+    fn fill_missing_measurements(&mut self) -> Result<(), StoreError> {
+        let datasets: Vec<DatasetId> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT dataset_id FROM feature")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for dataset_id in datasets {
+            let ids = self.feature_ids(dataset_id)?;
+            for chunk in ids.chunks(400) {
+                let mut geometry = self.geometries_for(chunk)?;
+                let mut updates = Vec::with_capacity(chunk.len());
+                for id in chunk {
+                    let parts = geometry.remove(id).unwrap_or_default();
+                    updates.push((*id, crate::measure::measure_feature(&parts)));
+                }
+                self.set_measurements(&updates)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Names of the given features, in the order the ids are supplied.
     ///
     /// Selection previews only need names, and loading `raw_xml` for a wide
@@ -638,11 +746,24 @@ impl Store {
             None => (None, None),
         };
 
+        // Measured here, from the parts already in hand, so the import does not
+        // need a second pass over the geometry table.
+        let mut roles: Vec<(&str, &str)> = Vec::with_capacity(1 + f.rings.len());
+        if let Some(c) = &f.coords_text {
+            roles.push(("path", c.as_str()));
+        }
+        for (i, ring) in f.rings.iter().enumerate() {
+            roles.push((if i == 0 { "outer" } else { "inner" }, ring.as_str()));
+        }
+        let totals = crate::measure::measure_roles(&roles);
+
         self.conn.execute(
             "INSERT INTO feature(dataset_id, folder_id, source_id, name, description, geom_type,
                                  min_lon, min_lat, max_lon, max_lat, centroid_lon, centroid_lat,
-                                 time_begin, time_end, raw_xml, position)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                                 time_begin, time_end, raw_xml, position,
+                                 area_m2, length_m, has_polygon, has_line, has_point)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,
+                    ?17,?18,?19,?20,?21)",
             params![
                 dataset_id,
                 folder_id,
@@ -660,6 +781,11 @@ impl Store {
                 f.time_end.as_deref(),
                 raw_xml,
                 position,
+                totals.area_m2,
+                totals.length_m,
+                totals.polygons as i64,
+                totals.lines as i64,
+                totals.points as i64,
             ],
         )?;
         let feature_id = self.conn.last_insert_rowid();
@@ -921,6 +1047,18 @@ impl Store {
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, StoreError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

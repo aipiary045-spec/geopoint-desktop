@@ -48,14 +48,24 @@ impl Totals {
 /// `outer` and `inner` are polygon rings, anything else is a path — one vertex
 /// means a point, more means a line.
 pub fn measure_feature(parts: &[(i64, String, String)]) -> Totals {
+    let borrowed: Vec<(&str, &str)> = parts
+        .iter()
+        .map(|(_, role, coords)| (role.as_str(), coords.as_str()))
+        .collect();
+    measure_roles(&borrowed)
+}
+
+/// Same as [`measure_feature`], borrowing the role and coordinates, so the
+/// import path can measure without cloning every coordinate string.
+pub fn measure_roles(parts: &[(&str, &str)]) -> Totals {
     let mut totals = Totals::default();
     let mut has_polygon = false;
     let mut has_line = false;
     let mut has_point = false;
 
-    for (_, role, coords) in parts {
+    for (role, coords) in parts {
         let points = parse_coords(coords);
-        match role.as_str() {
+        match *role {
             "outer" => {
                 totals.area_m2 += ring_area(&points);
                 has_polygon = true;
