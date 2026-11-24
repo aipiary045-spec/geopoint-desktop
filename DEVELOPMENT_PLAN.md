@@ -23,6 +23,36 @@ measured, limitations written down), and no phase starts until the previous one'
 
 ---
 
+## 0A. The one journey that matters
+
+Everything else is in service of this sentence:
+
+> Pick a location on the map or type its coordinates, choose an area, and get a new KMZ containing
+> all the data the original held for that area — with everything else left out.
+
+It is one call, `Library::export_area(dataset, area, mode, output, provenance)`, and it is covered
+by `crates/geopoint-app/tests/area.rs`:
+
+| Promise | Where it is kept | Test |
+|---|---|---|
+| Area from coordinates or a drawn ring | `area::Area::{Circle, Polygon}` | `a_radius_around_coordinates_exports_everything_inside`, `a_drawn_polygon_selects_the_same_way` |
+| Only what is inside | selection runs before export; outside features never reach the writer | both above, plus `assert!(!kml.contains("Far field"))` |
+| Everything the original held for those features | names, descriptions/CDATA, `styleUrl`, `ExtendedData`, style definitions, ancestor and nested folders, folder metadata, `files/icon.png` | same test, one assertion per category |
+| A file Google Earth can open | written as a standalone `.kmz` with `doc.kml` and resources at their original paths | `has_entry(&out, "files/icon.png")` |
+| Proof it is intact | re-imported and diffed before the summary returns | `summary.validation_ok` |
+| Nothing left to guess | `NothingSelected` when the area is empty; `clipped_away` and warnings when clipping removes geometry | `an_area_with_nothing_in_it_says_so` |
+
+**The one decision the user must make:** features that *cross* the boundary. `ExportMode::WholeFeatures`
+(default) keeps them complete, so the file can contain geometry slightly outside the area — no data is
+lost. `ExportMode::ClipToArea` cuts them to the boundary, so the file is strictly the area, at the cost
+of losing the outside parts. Neither is silently chosen; the mode is an explicit argument.
+
+**What this journey still lacks** is entirely in front of the core: no map, no coordinate entry field,
+no preview of how many features an area will select before exporting, and no window at all. The data
+path itself is done and tested.
+
+---
+
 ## 1. Environment decisions before Phase 1 starts
 
 Phase 0 ran on a Linux VM with no Rust, no GDAL and no Windows SDK. **Phase 1 needs a real Windows
@@ -678,3 +708,13 @@ rounding) and that it still contains features.
 
 Known limitations: clipped geometry loses altitude and per-geometry hints (`altitudeMode`,
 `extrude`, `tessellate`) because it is regenerated; only convex regions are supported.
+
+### 2026-11-24 (primary journey) — area export as one call
+
+`Library::export_area` now encodes the app's purpose: area in, standalone KMZ out, validated. It wraps
+selection (circle or drawn ring), the whole/clip choice and export-with-validation, and returns the
+selected count alongside the export summary.
+
+The new test suite asserts the preservation promise category by category — name, CDATA description,
+`styleUrl`, `ExtendedData`, style definition, ancestor folder, nested folder, folder description and the
+`files/icon.png` resource — and asserts that a feature outside the area does not appear at all.

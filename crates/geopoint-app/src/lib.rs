@@ -16,6 +16,7 @@
 //! a file the user later moves, edits or deletes cannot change what GeoPoint
 //! believes it was given. Re-importing identical bytes reuses the existing
 //! dataset instead of duplicating it.
+pub mod area;
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
