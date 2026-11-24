@@ -330,6 +330,9 @@ pub fn run() {
         .setup(|app| {
             let root = app.path().app_data_dir()?;
             std::fs::create_dir_all(&root)?;
+            // Nothing else can show a panic in a windowed build; a failure to
+            // install logging must not stop the app from starting.
+            let _ = geopoint_app::crash::install_panic_hook(&root.join("logs"));
             let library = Library::open(&root)?;
             app.manage(AppState {
                 library: Mutex::new(library),

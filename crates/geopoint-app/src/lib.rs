@@ -10,6 +10,7 @@
 //!   originals/<sha256>.kmz  immutable source of truth, content addressed
 //!   scratch/                working space for decoded KML
 //!   exports/                default output location (the user may choose another)
+//!   logs/                   crash reports, written by the shell's panic hook
 //! ```
 //!
 //! An import copies the source to `originals/` first and indexes the copy, so
@@ -17,6 +18,7 @@
 //! believes it was given. Re-importing identical bytes reuses the existing
 //! dataset instead of duplicating it.
 pub mod area;
+pub mod crash;
 pub mod view;
 
 use std::fs::File;
@@ -55,6 +57,41 @@ pub enum LibraryError {
     NoOriginal(DatasetId),
     #[error("the stored original for dataset {0} is missing from the library")]
     MissingOriginal(DatasetId),
+    #[error(
+        "not enough free disk space: this needs about {needed_mb} MB, but only {free_mb} MB is free"
+    )]
+    InsufficientSpace { needed_mb: u64, free_mb: u64 },
+}
+
+/// Bytes to reserve before indexing a source of `source_bytes`.
+///
+/// The decoded KML is commonly several times the compressed archive, the index
+/// roughly follows it, and validation writes a second copy of that index. The
+/// fixed reserve covers small sources that still need database pages.
+///
+/// This is deliberately conservative: refusing a legitimate import because a
+/// disk is nearly full is recoverable, while a half-written index in a full
+/// disk is not.
+pub fn import_space_estimate(source_bytes: u64) -> u64 {
+    source_bytes
+        .saturating_mul(6)
+        .saturating_add(256 * 1024 * 1024)
+}
+
+/// Fail before writing anything when the volume holding `dir` cannot hold
+/// `needed` more bytes.
+///
+/// Running out of space mid-decode otherwise surfaces as a write error after
+/// minutes of work, and can leave a partial index behind.
+pub fn ensure_free_space(dir: &Path, needed: u64) -> Result<(), LibraryError> {
+    let free = fs4::available_space(dir)?;
+    if free < needed {
+        return Err(LibraryError::InsufficientSpace {
+            needed_mb: needed / (1024 * 1024),
+            free_mb: free / (1024 * 1024),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +206,12 @@ impl Library {
                 unsupported: self.store.unsupported(dataset_id)?,
             });
         }
+
+        // Refuse before copying or decoding anything: a 500 MB archive needs
+        // several GB to decode and index, and failing halfway is worse than
+        // failing now.
+        let source_bytes = std::fs::metadata(source)?.len();
+        ensure_free_space(&self.root, import_space_estimate(source_bytes))?;
 
         let stored = self.original_path(&sha, source);
         if !stored.is_file() {

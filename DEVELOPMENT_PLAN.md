@@ -1108,3 +1108,30 @@ original and re-importing from it, delete with the original, unknown id, bare KM
 Not verified here: `src-tauri` was not compiled (no GTK on this VM) and the new panel controls were not
 looked at in a browser or the desktop window. The async/progress work, tile-source decision, signing and
 Windows CI from the checklist are still open.
+
+### 2026-11-24 (fail early, fail visibly) — disk preflight and crash reports
+
+Two more checklist P0s: imports that cannot fit now fail in the first second, and a crash leaves
+evidence instead of the window simply disappearing.
+
+* **Disk preflight before import.** `import_space_estimate(source_bytes)` reserves six times the archive
+  plus 256 MB — decoded KML, the index, and the second index validation writes. `ensure_free_space`
+  checks the volume holding the library and returns `InsufficientSpace` with both sizes before a byte is
+  copied or decoded. The check runs after de-duplication, so re-importing known bytes is never blocked.
+  It is intentionally conservative: refusing a large import on a nearly full disk is recoverable, a
+  half-written index is not.
+* **Crash reports.** `geopoint_app::crash::install_panic_hook(<app data>/logs)` writes
+  `crash-<nanos>-<n>.txt` with version, time, message, source location and a forced backtrace, then calls
+  the previous hook so console output is unchanged. Writes use `create_new`, so two panics cannot
+  overwrite each other, and a failed write never masks the original panic. The shell installs it at
+  startup and ignores installation failure rather than refusing to launch.
+
+Tests: `cargo test --workspace` **158 passed** (was 152) — three preflight tests (estimate floor and
+saturation, roomy volume accepted, hopeless request reports both sizes) and three crash tests (report
+contents, two reports kept separately, a real caught panic produces a report and the previous hook is
+restored). Clippy `-D warnings` and `fmt --check` pass. `fs4` was added as the only new dependency, for
+cross-platform free-space reporting.
+
+Not verified here: `src-tauri` remains uncompiled on this VM (no GTK), so the one-line hook
+installation is unbuilt; the free-space figure is the library volume only, so a custom export path on a
+different disk is still unchecked. The UI was not exercised.
