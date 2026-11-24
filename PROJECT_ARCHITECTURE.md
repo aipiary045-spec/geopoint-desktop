@@ -503,6 +503,13 @@ UI can say "showing 600 of 12 431 in view" instead of showing a fraction silentl
 direct OSM raster tiles in the web view: no density grid, no `geopoint://` tile cache, no incremental
 paging past the cap, and no geometry filtering beyond the bbox.
 
+**Browser demo mode.** When the front end runs outside the Tauri shell there is no index and no core,
+so `src/demo.ts` answers the same four read commands (`list_datasets`, `map_shapes`, `preview_area`,
+`search_features`) from a small in-memory dataset with identical DTOs. It exists so the map, selection
+preview and search can be exercised without a Windows build; it is not a second data path for the
+product, and import/export remain unavailable there. Narrow windows (< 760 px) stack the map above the
+controls rather than squeezing it beside a fixed-width panel.
+
 Progressive-loading budget (targets, to be measured): ≤ 8 000 features or ≤ 12 MB per response,
 p95 command latency ≤ 150 ms on a prepared index, and "no visible stall" while an import runs in the
 background of a different dataset.

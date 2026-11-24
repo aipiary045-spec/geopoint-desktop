@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { demoDatasets, demoMapShapes, demoPreview, demoSearch } from "./demo";
 
 /** True only inside the packaged app; the browser build has no backend. */
 export const isDesktop =
@@ -83,8 +84,14 @@ function guard() {
   }
 }
 
+/*
+ * Outside the desktop shell every read goes to the browser demo backend, which
+ * mirrors these DTOs from a small in-memory dataset. Writing (import/export)
+ * still needs the Rust core, so those two stay guarded.
+ */
+
 export async function listDatasets(): Promise<Dataset[]> {
-  guard();
+  if (!isDesktop) return demoDatasets();
   return invoke<Dataset[]>("list_datasets");
 }
 
@@ -102,7 +109,7 @@ export async function previewArea(
   datasetId: number,
   area: AreaSpec,
 ): Promise<Preview> {
-  guard();
+  if (!isDesktop) return demoPreview(area);
   return invoke<Preview>("preview_area", { datasetId, area });
 }
 
@@ -130,7 +137,7 @@ export async function searchFeatures(
   query: string,
   limit: number,
 ): Promise<SearchHit[]> {
-  guard();
+  if (!isDesktop) return demoSearch(query, limit);
   return invoke<SearchHit[]>("search_features", { datasetId, query, limit });
 }
 
@@ -139,7 +146,7 @@ export async function mapShapes(
   bbox: [number, number, number, number],
   zoom: number,
 ): Promise<MapView> {
-  guard();
+  if (!isDesktop) return demoMapShapes(bbox, zoom);
   const [minLon, minLat, maxLon, maxLat] = bbox;
   return invoke<MapView>("map_shapes", {
     datasetId,

@@ -1,0 +1,393 @@
+/**
+ * Browser demo backend.
+ *
+ * The desktop app answers every question from the SQLite index the Rust core
+ * builds. A plain browser has no core, so this module answers the same
+ * questions from a small fictional dataset, using exactly the shapes the Tauri
+ * commands return. It is only reachable when `isDesktop` is false, so the demo
+ * path never runs inside the packaged app.
+ */
+import type {
+  AreaSpec,
+  Dataset,
+  FeatureCollection,
+  MapView,
+  Preview,
+  SearchHit,
+} from "./api";
+
+type Position = [number, number];
+type Geometry =
+  | { type: "Point"; coordinates: Position }
+  | { type: "LineString"; coordinates: Position[] }
+  | { type: "Polygon"; coordinates: Position[][] };
+
+interface DemoFeature {
+  id: number;
+  name: string;
+  description: string;
+  folder: string;
+  geometry: Geometry;
+}
+
+const EARTH_R = 6_371_008.8;
+const toRad = (deg: number) => (deg * Math.PI) / 180;
+
+function metresBetween(a: Position, b: Position): number {
+  const dLat = toRad(b[1] - a[1]);
+  const dLon = toRad(b[0] - a[0]);
+  const lat1 = toRad(a[1]);
+  const lat2 = toRad(b[1]);
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** Ring area on the sphere, via a local equirectangular projection. */
+function ringArea(ring: Position[]): number {
+  if (ring.length < 3) return 0;
+  const lat0 = toRad(ring.reduce((sum, p) => sum + p[1], 0) / ring.length);
+  const mx = toRad(1) * EARTH_R * Math.cos(lat0);
+  const my = toRad(1) * EARTH_R;
+  let sum = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x1, y1] = ring[i];
+    const [x2, y2] = ring[(i + 1) % ring.length];
+    sum += x1 * mx * (y2 * my) - x2 * mx * (y1 * my);
+  }
+  return Math.abs(sum / 2);
+}
+
+function lineLength(line: Position[]): number {
+  let total = 0;
+  for (let i = 1; i < line.length; i++) total += metresBetween(line[i - 1], line[i]);
+  return total;
+}
+
+/** Small deterministic PRNG so the sample shapes are identical on every load. */
+function rng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1_664_525 + 1_013_904_223) >>> 0;
+    return s / 2 ** 32;
+  };
+}
+
+function offset(lon: number, lat: number, east: number, north: number): Position {
+  const latRad = toRad(lat);
+  return [lon + east / (111_320 * Math.max(Math.cos(latRad), 1e-6)), lat + north / 111_320];
+}
+
+/** A lumpy closed ring, so the sample areas do not look like compass circles. */
+function ringAround(lon: number, lat: number, radiusM: number, seed: number): Position[] {
+  const random = rng(seed);
+  const ring: Position[] = [];
+  for (let i = 0; i <= 20; i++) {
+    const angle = (i / 20) * Math.PI * 2;
+    const wobble = 0.82 + random() * 0.36;
+    ring.push(
+      offset(lon, lat, Math.cos(angle) * radiusM * wobble, Math.sin(angle) * radiusM * wobble),
+    );
+  }
+  return ring;
+}
+
+/** A meandering path between two features, not a ruled line. */
+function pathBetween(a: Position, b: Position, seed: number): Position[] {
+  const random = rng(seed);
+  const line: Position[] = [];
+  const steps = 16;
+  const dLon = b[0] - a[0];
+  const dLat = b[1] - a[1];
+  const length = Math.hypot(dLon, dLat) || 1e-9;
+  // Perpendicular, in degrees, so the path drifts across its own direction.
+  const nx = -dLat / length;
+  const ny = dLon / length;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const drift = Math.sin(t * Math.PI) * (random() - 0.5) * 0.006;
+    line.push([a[0] + dLon * t + nx * drift, a[1] + dLat * t + ny * drift]);
+  }
+  return line;
+}
+
+function bboxOf(positions: Position[]): [number, number, number, number] {
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+  for (const [lon, lat] of positions) {
+    minLon = Math.min(minLon, lon);
+    minLat = Math.min(minLat, lat);
+    maxLon = Math.max(maxLon, lon);
+    maxLat = Math.max(maxLat, lat);
+  }
+  return [minLon, minLat, maxLon, maxLat];
+}
+
+function positionsOf(geometry: Geometry): Position[] {
+  if (geometry.type === "Point") return [geometry.coordinates];
+  if (geometry.type === "LineString") return geometry.coordinates;
+  return geometry.coordinates.flat();
+}
+
+function boxesOverlap(
+  a: [number, number, number, number],
+  b: [number, number, number, number],
+): boolean {
+  return a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+}
+
+/** Ray casting on lon/lat; good enough at these sizes. */
+function pointInRing(point: Position, ring: Position[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const straddles = yi > point[1] !== yj > point[1];
+    if (straddles && point[0] < ((xj - xi) * (point[1] - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function circleRing(lon: number, lat: number, radiusM: number): Position[] {
+  const ring: Position[] = [];
+  for (let i = 0; i <= 96; i++) {
+    const angle = (i / 96) * Math.PI * 2;
+    ring.push(offset(lon, lat, Math.cos(angle) * radiusM, Math.sin(angle) * radiusM));
+  }
+  return ring;
+}
+
+interface Area {
+  ring: Position[];
+  containsPoint: (point: Position) => boolean;
+}
+
+function areaOf(spec: AreaSpec): Area | null {
+  if (spec.kind === "circle") {
+    if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return null;
+    const ring = circleRing(spec.lon, spec.lat, spec.radiusM);
+    return {
+      ring,
+      containsPoint: (point) => metresBetween([spec.lon, spec.lat], point) <= spec.radiusM,
+    };
+  }
+  if (spec.ring.length < 3) return null;
+  const ring = [...spec.ring, spec.ring[0]];
+  return { ring, containsPoint: (point) => pointInRing(point, ring) };
+}
+
+const features: DemoFeature[] = [];
+let nextId = 1;
+
+function addPoint(
+  name: string,
+  [lon, lat]: Position,
+  folder: string,
+  description: string,
+): void {
+  features.push({
+    id: nextId++,
+    name,
+    description,
+    folder,
+    geometry: { type: "Point", coordinates: [lon, lat] },
+  });
+}
+
+function addPath(
+  name: string,
+  from: Position,
+  to: Position,
+  folder: string,
+  description: string,
+  seed: number,
+): void {
+  features.push({
+    id: nextId++,
+    name,
+    description,
+    folder,
+    geometry: { type: "LineString", coordinates: pathBetween(from, to, seed) },
+  });
+}
+
+function addArea(
+  name: string,
+  [lon, lat]: Position,
+  radiusM: number,
+  folder: string,
+  description: string,
+  seed: number,
+): void {
+  features.push({
+    id: nextId++,
+    name,
+    description,
+    folder,
+    geometry: { type: "Polygon", coordinates: [ringAround(lon, lat, radiusM, seed)] },
+  });
+}
+
+const MILLBROOK: Position = [-1.5, 53.4];
+const ASHFORD_BRIDGE: Position = [-1.523, 53.411];
+const STONEWELL: Position = [-1.4715, 53.3945];
+const CRAGSIDE: Position = [-1.532, 53.3805];
+const FERN_MOOR_GATE: Position = [-1.456, 53.421];
+const HIGH_TOR: Position = [-1.4805, 53.4145];
+const BEACON_HILL: Position = [-1.545, 53.425];
+const LOW_FELL: Position = [-1.511, 53.3845];
+
+addPoint("Millbrook", MILLBROOK, "Villages", "Village on the river, stone bridge and a pub.");
+addPoint("Ashford Bridge", ASHFORD_BRIDGE, "Villages", "Hamlet at the packhorse bridge.");
+addPoint("Stonewell", STONEWELL, "Villages", "Gritstone cottages above the valley.");
+addPoint("Cragside", CRAGSIDE, "Villages", "Farmstead under the crags, bridleway access.");
+addPoint("Fern Moor Gate", FERN_MOOR_GATE, "Villages", "Northern gate onto the open moor.");
+addPoint("High Tor", HIGH_TOR, "Summits", "Gritstone tor looking over the reservoir.");
+addPoint("Beacon Hill", BEACON_HILL, "Summits", "Trig point on the moorland skyline.");
+addPoint("Low Fell", LOW_FELL, "Summits", "Heather shoulder above the reservoir.");
+
+addPoint("Old lead mine", [-1.5365, 53.4185], "Heritage", "Fenced shaft and spoil heap.");
+addPoint("Packhorse bridge", [-1.5225, 53.4108], "Heritage", "Seventeenth-century stone bridge.");
+addPoint("Boundary stone", [-1.46, 53.409], "Heritage", "Weathered marker on the moor edge.");
+
+addPath(
+  "Riverside trail",
+  MILLBROOK,
+  ASHFORD_BRIDGE,
+  "Paths",
+  "Easy riverside walking, muddy after rain.",
+  11,
+);
+addPath(
+  "Millbrook to Stonewell lane",
+  MILLBROOK,
+  STONEWELL,
+  "Paths",
+  "Tarmac lane climbing out of the valley.",
+  12,
+);
+addPath("High Tor ridge walk", MILLBROOK, HIGH_TOR, "Paths", "Exposed ridge, care in wind.", 13);
+addPath(
+  "Moorland bridleway",
+  CRAGSIDE,
+  FERN_MOOR_GATE,
+  "Paths",
+  "Bridleway across open access land.",
+  14,
+);
+addPath("Low Fell circuit", LOW_FELL, HIGH_TOR, "Paths", "Loop over the heather and back.", 15);
+
+addArea("Millbrook Common", [-1.507, 53.404], 520, "Areas", "Open common grazed by sheep.", 21);
+addArea("Fern Moor plantation", [-1.466, 53.416], 430, "Areas", "Fenced conifer plantation.", 22);
+addArea("Beacon Hill quarry", [-1.54, 53.4225], 260, "Areas", "Disused gritstone quarry.", 23);
+addArea("Riverside meadows", [-1.512, 53.402], 340, "Areas", "Wet meadows beside the river.", 24);
+addArea("High Tor crags", [-1.4825, 53.4135], 300, "Areas", "Crag band above the valley.", 25);
+addArea(
+  "Low Fell reservoir",
+  [-1.5145, 53.3875],
+  380,
+  "Areas",
+  "Drinking water reservoir, no swimming.",
+  26,
+);
+
+const DEMO_FEATURES: readonly DemoFeature[] = features;
+const DEMO_BOUNDS = bboxOf(DEMO_FEATURES.flatMap((f) => positionsOf(f.geometry)));
+
+export const demoDatasetName = "Sample dataset (fictional)";
+export const demoDatasetId = 1;
+
+export function demoDatasets(): Dataset[] {
+  return [
+    {
+      id: demoDatasetId,
+      name: demoDatasetName,
+      features: DEMO_FEATURES.length,
+      folders: new Set(DEMO_FEATURES.map((f) => f.folder)).size,
+      styles: 0,
+      bounds: DEMO_BOUNDS,
+      unsupported: [],
+    },
+  ];
+}
+
+function toGeoJson(f: DemoFeature): unknown {
+  return {
+    type: "Feature",
+    geometry: f.geometry,
+    properties: { name: f.name, folder: f.folder },
+  };
+}
+
+export function demoMapShapes(
+  bbox: [number, number, number, number],
+  _zoom: number,
+): MapView {
+  const visible = DEMO_FEATURES.filter((f) => boxesOverlap(bboxOf(positionsOf(f.geometry)), bbox));
+  const collection: FeatureCollection = {
+    type: "FeatureCollection",
+    features: visible.map(toGeoJson),
+  };
+  return { collection, matched: visible.length, returned: visible.length, truncated: false };
+}
+
+export function demoPreview(spec: AreaSpec): Preview {
+  const area = areaOf(spec);
+  if (area === null) {
+    return {
+      count: 0,
+      sample: [],
+      unnamed: 0,
+      totals: { area_m2: 0, length_m: 0, polygons: 0, lines: 0, points: 0 },
+    };
+  }
+  const areaBox = bboxOf(area.ring);
+  const selected = DEMO_FEATURES.filter((f) => {
+    if (f.geometry.type === "Point") return area.containsPoint(f.geometry.coordinates);
+    return boxesOverlap(bboxOf(positionsOf(f.geometry)), areaBox);
+  });
+
+  const totals = { area_m2: 0, length_m: 0, polygons: 0, lines: 0, points: 0 };
+  for (const f of selected) {
+    if (f.geometry.type === "Polygon") {
+      totals.polygons += 1;
+      totals.area_m2 += ringArea(f.geometry.coordinates[0]);
+    } else if (f.geometry.type === "LineString") {
+      totals.lines += 1;
+      totals.length_m += lineLength(f.geometry.coordinates);
+    } else {
+      totals.points += 1;
+    }
+  }
+
+  return {
+    count: selected.length,
+    sample: selected.slice(0, 5).map((f) => f.name),
+    unnamed: 0,
+    totals,
+  };
+}
+
+export function demoSearch(query: string, limit: number): SearchHit[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const hits: SearchHit[] = [];
+  for (const f of DEMO_FEATURES) {
+    const haystack = `${f.name} ${f.description} ${f.folder}`.toLowerCase();
+    if (!words.every((word) => haystack.includes(word))) continue;
+    const [minLon, minLat, maxLon, maxLat] = bboxOf(positionsOf(f.geometry));
+    hits.push({
+      id: f.id,
+      name: f.name,
+      folder: f.folder,
+      lon: (minLon + maxLon) / 2,
+      lat: (minLat + maxLat) / 2,
+    });
+    if (hits.length >= limit) break;
+  }
+  return hits;
+}

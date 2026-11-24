@@ -1,7 +1,9 @@
 # GeoPoint — Development Plan
 
-**Status:** Phase 2 complete in the core, Phase 4 and 4B partial, no UI. Nothing verified on
-Windows, in Google Earth, or with real KMZ files.
+**Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
+partial; Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
+browser demo mode now exercises the map, area preview and search from a small fictional dataset.
+Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
 measured, limitations written down), and no phase starts until the previous one's exit criteria are met.
 
@@ -12,9 +14,9 @@ measured, limitations written down), and no phase starts until the previous one'
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` (23 ADRs) |
-| 1 | Tauri foundation, React shell, navigation, local database, storage root | **Not started** — the build VM has no WebKitGTK/GTK headers and the account is not root, so a Tauri app cannot be compiled or verified there. Its backend exists: `crates/geopoint-app` holds the library, database and storage root. |
+| 1 | Tauri foundation, React shell, navigation, local database, storage root | **Built, never run** — six commands, a React shell, app-data storage root and Windows bundle config exist and type-check for Windows. The build VM has no WebKitGTK/GTK headers and the account is not root, so no window has been opened here. A browser demo mode covers the read path. |
 | 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v4 index (sibling order, document elements, cached measurements), ZIP safety limits, capability report. 100k features: 69 MB peak, 6.2 s (v3 measured 5.0 s before the measurement columns). 400k: 258 MB, 21 s before caching, not re-measured. No real KMZ has been tested. |
-| 3 | Map, dataset layers, feature inspection | **Not started** |
+| 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, and a browser demo dataset. No feature inspector, density grid or tile proxy. |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is implemented, cached per feature and surfaced in the area preview and export summary; the explorer, filtering and per-feature inspection UI are not started |
@@ -931,3 +933,29 @@ Edges: prefix matching means a query matches words starting with it, not inside 
 features only, not folder names; there is no hit highlighting on the map yet, and no keyboard
 navigation of the result list. Deleting a dataset would leave FTS rows behind, because the external
 content table has no delete trigger yet.
+
+### 2026-11-24 (browser demo) — the map can be tried without Windows
+
+The window still cannot open in this VM, so the front end gained a **demo mode** for the read path.
+When `__TAURI_INTERNALS__` is absent, `src/api.ts` routes `list_datasets`, `map_shapes`,
+`preview_area` and `search_features` to `src/demo.ts`, which answers from a 22-feature fictional
+dataset around Sheffield (5 folders: villages, summits, paths, areas, heritage) using the same DTOs the
+Tauri commands return. Selection, measurement, search and map filtering are re-implemented there in
+TypeScript (circle containment for points, bbox overlap for geometry, spherical ring area, haversine
+line length). Import and export stay guarded, because they need the Rust core.
+
+Two defects the live browser run caught:
+
+* The map was a **44 px sliver**: the panel is a fixed 340 px and the cloud browser viewport is 384 px
+  wide, which also made `fitBounds` collapse (padding larger than the container). Below 760 px the
+  layout now stacks the map above a scrolling panel, and `.map` has a minimum height.
+* The amber selection outline **never drew on first paint**: the area effect ran before MapLibre's
+  `load` created its sources, and `setSource` silently found nothing. A `mapReady` flag now gates that
+  effect, so the outline appears with the first frame.
+
+Verified in the cloud browser at 384×745 against the dev server: page and modules load, OSM tiles
+return 200, 22-feature dataset lists, preview reads 15 features / 2.47 km² / 20.6 km for the default
+2 km radius, search "moor" returns 5 hits across names, descriptions and folders, clicking
+"Fern Moor Gate" flies to it and the preview drops to 8, and three map clicks in draw mode produce a
+polygon with a 3-feature / 57.98 ha preview. Not verified: anything in the Tauri window, Google Earth,
+Windows, or real KMZ data.

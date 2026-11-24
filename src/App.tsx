@@ -72,6 +72,9 @@ export default function App() {
     returned: number;
     truncated: boolean;
   } | null>(null);
+  // Sources and layers only exist after the style loads, so anything that
+  // writes to them has to wait for this flag.
+  const [mapReady, setMapReady] = useState(false);
 
   const setSource = useCallback((id: string, data: FeatureCollection) => {
     const source = map.current?.getSource(id);
@@ -83,7 +86,7 @@ export default function App() {
   const loadShapes = useCallback(async () => {
     const m = map.current;
     const datasetId = selectedRef.current;
-    if (!m || datasetId === null || !isDesktop) return;
+    if (!m || datasetId === null) return;
     const b = m.getBounds();
     try {
       const view = await mapShapes(
@@ -168,6 +171,7 @@ export default function App() {
         paint: { "line-color": "#fbbf24", "line-width": 2, "line-dasharray": [2, 1.5] },
       });
       void loadShapes();
+      setMapReady(true);
     });
 
     m.on("click", (e) => {
@@ -192,6 +196,7 @@ export default function App() {
 
   // The selection outline follows the fields, the slider and the drawn ring.
   useEffect(() => {
+    if (!mapReady) return;
     const shape =
       mode === "draw"
         ? polygonOf(ring)
@@ -209,7 +214,7 @@ export default function App() {
             ],
           };
     setSource("area", shape ?? empty());
-  }, [mode, ring, center, radius, setSource]);
+  }, [mode, ring, center, radius, mapReady, setSource]);
 
   useEffect(() => {
     if (selected === null) return;
@@ -239,7 +244,7 @@ export default function App() {
 
   // Preview is the whole point: know before writing.
   useEffect(() => {
-    if (selected === null || !isDesktop || !areaReady) {
+    if (selected === null || !areaReady) {
       setPreview(null);
       return;
     }
@@ -259,7 +264,7 @@ export default function App() {
   // Names are searched as you type, with a short pause so a 100k index is not
   // queried once per keystroke.
   useEffect(() => {
-    if (selected === null || !isDesktop || query.trim().length < 2) {
+    if (selected === null || query.trim().length < 2) {
       setHits([]);
       return;
     }
@@ -282,7 +287,6 @@ export default function App() {
   };
 
   const refreshDatasets = async () => {
-    if (!isDesktop) return;
     try {
       const list = await listDatasets();
       setDatasets(list);
@@ -353,8 +357,9 @@ export default function App() {
 
         {!isDesktop && (
           <p className="notice">
-            Browser preview: the map is live, but importing and exporting need the
-            desktop app (<code>npm run tauri dev</code>).
+            Demo mode: a small fictional dataset is loaded, so the map, area preview
+            and search all work. Importing and exporting need the desktop app (
+            <code>npm run tauri dev</code>).
           </p>
         )}
 
