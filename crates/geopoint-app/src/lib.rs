@@ -18,9 +18,11 @@
 //! believes it was given. Re-importing identical bytes reuses the existing
 //! dataset instead of duplicating it.
 pub mod area;
+pub mod clock;
 pub mod crash;
 pub mod prefs;
 pub mod report;
+pub mod startup;
 pub mod sysinfo;
 pub mod view;
 pub mod windows;

@@ -13,7 +13,8 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::{clock, startup};
 
 /// Free space below which an import of a useful KMZ will fail.
 pub const MINIMUM_FREE: u64 = 256 * 1024 * 1024;
@@ -103,6 +104,9 @@ pub struct Diagnostics {
     pub facts: LibraryFacts,
     pub crash_reports: Vec<(String, u64)>,
     pub latest_crash: Option<String>,
+    /// The last launch as recorded in `logs/startup.log`, last attempt only.
+    pub startup_log: Option<String>,
+    pub startup_path: PathBuf,
 }
 
 impl Diagnostics {
@@ -165,6 +169,28 @@ impl Diagnostics {
                     ),
                 }
             },
+            match &self.startup_log {
+                None => Check {
+                    label: "Last start",
+                    level: Level::Warn,
+                    detail: format!(
+                        "nothing recorded in {} — this build may not have logged a launch",
+                        self.startup_path.display()
+                    ),
+                },
+                Some(text) if startup::reached_window(text) => Check {
+                    label: "Last start",
+                    level: Level::Ok,
+                    detail: "reached the window loop; the attempt is in the report".to_string(),
+                },
+                Some(_) => Check {
+                    label: "Last start",
+                    level: Level::Warn,
+                    detail: "the last launch stopped before the window opened — that attempt is \
+                             in the report, and is the thing worth sending"
+                        .to_string(),
+                },
+            },
             if self.facts.locked {
                 Check {
                     label: "Library",
@@ -203,20 +229,18 @@ impl Diagnostics {
 
 /// Inspect the machine and the two folders GeoPoint uses.
 pub fn collect(data_root: &Path, library_root: &Path, facts: LibraryFacts) -> Diagnostics {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     let logs_dir = data_root.join("logs");
     let crash_reports = crash_reports(&logs_dir);
     let latest_crash = crash_reports
         .last()
         .and_then(|(name, _)| fs::read_to_string(logs_dir.join(name)).ok())
         .map(|text| first_lines(&text, 18));
+    let startup_path = logs_dir.join("startup.log");
+    let startup_log = startup::last_attempt(&startup_path, 40);
     Diagnostics {
         version: env!("CARGO_PKG_VERSION").to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        time: utc_stamp(now).1,
+        time: clock::utc_now(),
         os: os_info(),
         webview2: webview2(),
         data_root: data_root.to_path_buf(),
@@ -228,6 +252,8 @@ pub fn collect(data_root: &Path, library_root: &Path, facts: LibraryFacts) -> Di
         facts,
         crash_reports,
         latest_crash,
+        startup_log,
+        startup_path,
     }
 }
 
@@ -309,6 +335,16 @@ pub fn report(d: &Diagnostics) -> String {
         None => text.push_str("none — this installation has not crashed\n"),
     }
 
+    text.push_str("\nLast startup attempt\n");
+    text.push_str("--------------------\n");
+    match &d.startup_log {
+        Some(attempt) => text.push_str(attempt),
+        None => text.push_str(&format!(
+            "nothing recorded in {}\n",
+            d.startup_path.display()
+        )),
+    }
+
     text.push_str(
         "\nNot covered by this report: whether an import is fast enough, whether an\n\
          export opens in Google Earth, and anything about the KMZ itself. Those\n\
@@ -321,11 +357,10 @@ pub fn report(d: &Diagnostics) -> String {
 /// Write the report where the user can find it, with the fallbacks that keep a
 /// blocked library folder from losing the report.
 pub fn write_report(preferred: &Path, fallback: &Path, text: &str) -> std::io::Result<PathBuf> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let name = format!("geopoint-diagnostics-{}.txt", utc_stamp(now).0);
+    let name = format!(
+        "geopoint-diagnostics-{}.txt",
+        clock::utc_stamp(clock::now_secs()).0
+    );
     let mut last = None;
     for dir in [preferred, fallback] {
         if check_writable(dir).is_err() {
@@ -507,41 +542,6 @@ fn os_line(os: &OsInfo) -> String {
     line
 }
 
-/// Today in UTC, as `20261124-183005` and `2026-11-24 18:30 UTC`.
-///
-/// The report names its own time rather than relying on a date crate: the
-/// filename must not collide, and the user must be able to tell an old report
-/// from a new one.
-fn utc_stamp(secs: u64) -> (String, String) {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    let (hour, minute, second) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    (
-        format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}"),
-        format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC"),
-    )
-}
-
-/// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
-/// `civil_from_days`), so the report needs no date dependency.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        if month <= 2 { year + 1 } else { year },
-        month as u32,
-        day as u32,
-    )
-}
-
 /* -------------------------------------------------------------------------
  * Machine probes. The Windows ones shell out to `reg.exe` and read Program
  * Files instead of linking the registry API: the parsing is tested on any
@@ -615,7 +615,7 @@ fn installed_webview2_version() -> Option<String> {
 }
 
 #[cfg(windows)]
-fn reg_value(key: &str, name: &str) -> Result<Option<String>, String> {
+fn reg_query(key: &str, name: &str) -> Result<Option<String>, String> {
     let output = std::process::Command::new("reg.exe")
         .args(["query", key, "/v", name])
         .output()
@@ -625,10 +625,19 @@ fn reg_value(key: &str, name: &str) -> Result<Option<String>, String> {
         // "nothing registered here", not a broken check.
         return Ok(None);
     }
-    Ok(parse_reg_value(
-        &String::from_utf8_lossy(&output.stdout),
-        name,
-    ))
+    Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+#[cfg(windows)]
+fn reg_value(key: &str, name: &str) -> Result<Option<String>, String> {
+    Ok(reg_query(key, name)?.and_then(|text| parse_reg_value(&text, name)))
+}
+
+/// The revision (`UBR`) is a `REG_DWORD`, not a string: reading it as one is
+/// what turns "build 26100" into "build 26100.2314".
+#[cfg(windows)]
+fn reg_dword(key: &str, name: &str) -> Result<Option<u32>, String> {
+    Ok(reg_query(key, name)?.and_then(|text| parse_reg_dword(&text, name)))
 }
 
 /// Pull one value out of `reg query` output.
@@ -655,6 +664,27 @@ pub fn parse_reg_value(output: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Pull a `REG_DWORD` out of `reg query` output.
+///
+/// `reg` prints these in hex — `    UBR    REG_DWORD    0x4a3f` — so the digits
+/// after `0x` are hex, and a value printed without the prefix is decimal. The
+/// result is the number, not the text: it is formatted back with a dot.
+pub fn parse_reg_dword(output: &str, name: &str) -> Option<u32> {
+    for line in output.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some(name) || fields.next() != Some("REG_DWORD") {
+            continue;
+        }
+        let data = fields.next()?;
+        let (radix, digits) = match data.strip_prefix("0x").or_else(|| data.strip_prefix("0X")) {
+            Some(hex) => (16, hex),
+            None => (10, data),
+        };
+        return u32::from_str_radix(digits, radix).ok();
+    }
+    None
+}
+
 /// The Windows edition and build, read from the same registry key Settings
 /// shows as "Windows specifications".
 pub fn os_info() -> OsInfo {
@@ -669,10 +699,7 @@ fn os_probe() -> OsInfo {
         .flatten()
         .unwrap_or_else(|| "Windows".to_string());
     let build = reg_value(KEY, "CurrentBuild").ok().flatten();
-    let ubr = reg_value(KEY, "UBR")
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<u32>().ok());
+    let ubr = reg_dword(KEY, "UBR").ok().flatten();
     let version = reg_value(KEY, "DisplayVersion").ok().flatten();
     // Windows 11 keeps reporting "Windows 10 Pro" in ProductName; the build
     // number is the reliable discriminator.
@@ -841,16 +868,6 @@ mod tests {
     }
 
     #[test]
-    fn the_utc_time_is_right_without_a_date_crate() {
-        assert_eq!(utc_stamp(0).0, "19700101-000000");
-        // 1700000000 is 2023-11-14 22:13:20 UTC.
-        assert_eq!(utc_stamp(1_700_000_000).0, "20231114-221320");
-        assert_eq!(utc_stamp(1_700_000_000).1, "2023-11-14 22:13 UTC");
-        // A leap day must not shift the day.
-        assert_eq!(utc_stamp(1_709_164_800).0, "20240229-000000");
-    }
-
-    #[test]
     fn reg_query_output_yields_the_version_and_nothing_else() {
         let output = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}\r\n    pv    REG_SZ    131.0.2903.112\r\n\r\n";
         assert_eq!(
@@ -896,5 +913,69 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         assert_eq!(fs::read_to_string(path).unwrap(), "complete");
+    }
+
+    #[test]
+    fn a_build_string_includes_the_revision() {
+        let line = os_line(&OsInfo {
+            name: "Windows 11 Pro".to_string(),
+            version: Some("24H2".to_string()),
+            build: Some("26100.2314".to_string()),
+        });
+        assert_eq!(line, "Windows 11 Pro 24H2, build 26100.2314");
+    }
+
+    #[test]
+    fn a_reg_dword_is_read_as_a_number() {
+        // `reg query` prints DWORDs in hex, padded to eight digits.
+        let output = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\r\n    UBR    REG_DWORD    0x00004a3f\r\n\r\n";
+        assert_eq!(parse_reg_dword(output, "UBR"), Some(19007));
+        // The short form, a decimal, and the string parser must not be fooled.
+        assert_eq!(
+            parse_reg_dword("    UBR    REG_DWORD    0x4a3f\n", "UBR"),
+            Some(19007)
+        );
+        assert_eq!(
+            parse_reg_dword("    UBR    REG_DWORD    19007\n", "UBR"),
+            Some(19007)
+        );
+        assert_eq!(parse_reg_dword("    UBR    REG_SZ    19007\n", "UBR"), None);
+        assert_eq!(parse_reg_dword("", "UBR"), None);
+        assert_eq!(
+            parse_reg_value("    UBR    REG_DWORD    0x4a3f\n", "UBR"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_report_carries_the_last_startup_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("startup.log"),
+            "2026-11-24 22:00:00 UTC +000001ms  start        GeoPoint 0.1.2\n\
+             2026-11-24 22:00:00 UTC +000003ms  data-dir     C:\\\\Users\\\\me\\\\AppData\n\
+             2026-11-24 22:00:00 UTC +000009ms  lock         acquired\n",
+        )
+        .unwrap();
+
+        let d = collect(dir.path(), dir.path(), facts(0, 0));
+        let text = report(&d);
+        assert!(text.contains("Last startup attempt"), "{text}");
+        assert!(text.contains("lock         acquired"), "{text}");
+        assert!(text.contains("start        GeoPoint"), "{text}");
+
+        let check = d
+            .checks()
+            .into_iter()
+            .find(|c| c.label == "Last start")
+            .unwrap();
+        assert_eq!(check.level, Level::Warn);
+        assert!(
+            check.detail.contains("stopped before the window"),
+            "{}",
+            check.detail
+        );
     }
 }

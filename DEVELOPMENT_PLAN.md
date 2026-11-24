@@ -1318,7 +1318,7 @@ things and writes one plain-text page that can be pasted into a message.
   the report behind a disclosure, **Save report file**, **Copy**, and buttons
   that open the data folder and the crash logs.
 
-**Checks:** `cargo test --workspace` **201 passed** (12 new, all in `sysinfo`:
+**Checks:** `cargo test --workspace` **201 passed** at the time of that pass (12 new, all in `sysinfo`:
 UTC date conversion, count grouping, byte units, free-space levels, registry parsing, write
 probe, blocked folder, locked library, crash summary, report contents and the
 fallback folder); `cargo clippy --workspace --all-targets -- -D warnings` and
@@ -1326,6 +1326,33 @@ fallback folder); `cargo clippy --workspace --all-targets -- -D warnings` and
 `cargo check --target x86_64-pc-windows-gnu` clean for `geopoint-app` **and**
 `src-tauri`, which is what compiles the registry and Program Files probes and
 the new commands. Version bumped to 0.1.2 in all five places.
+
+**Follow-up (same release):** two gaps the panel itself exposed.
+
+* **`UBR` is a `REG_DWORD`, not a string.** The first pass read it with the
+  string parser, so the build line silently stopped at "build 26100" and lost the
+  revision. `parse_reg_dword` turns `reg`'s hex form (`0x4a3f`) into a number,
+  refuses a `REG_SZ` of the same name, and the report now says
+  `build 26100.19041`. The three readings share one `reg_query`, so there is
+  still exactly one subprocess per value.
+* **A breadcrumb before the window exists.** `crates/geopoint-app/src/startup.rs`
+  appends one timestamped line per stage — `start`, `exe`, `data-dir`, `lock`,
+  `library`, `state`, `ready`, `exit` — to `logs/startup.log`, appending each
+  line and rotating the file at 256 KB. The shell opens it *before*
+  `tauri::Builder`, from the same folder rule Tauri uses (`data_dir_for` on the
+  bundle identifier), installs the panic hook that early as well, and retargets
+  the log if Tauri resolves a different folder. `RunEvent::Ready` is the line
+  that proves the event loop started; a failure to `build` the app is recorded
+  instead of panicking into a window that never appears. Those are the cases a
+  crash report cannot cover, because nothing panicked.
+* The diagnostics report carries the last attempt (that launch only, not months
+  of successful starts, capped at 40 lines) and a **Last start** check that warns
+  when the last launch stopped before `ready`. One file is still enough to send.
+* Checks: **214 passed** (13 new: 9 for the startup log, 2 for the clock split
+  out of `sysinfo`, 3 for the DWORD parser, the build string and the report
+  section — one existing clock test moved), clippy and fmt clean, and both
+  crates still type-check for `x86_64-pc-windows-gnu`, which is what compiles
+  the DWORD probe and the new `run()`.
 
 **Not verified:** the panel has never been rendered, because the browser demo
 hides it and this VM has no Windows; `reg.exe` output is tested against samples,

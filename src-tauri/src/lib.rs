@@ -848,11 +848,49 @@ async fn export_area_summary(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    // The first breadcrumb is written before Tauri, the webview or the library
+    // exist. When a launch dies in one of those, this file is the only trace,
+    // so it is opened from the same folder rule Tauri uses rather than waiting
+    // for `setup` to run.
+    let hint = geopoint_app::startup::data_dir_for(&context.config().identifier);
+    let startup = Arc::new(match &hint {
+        Some(root) => geopoint_app::startup::StartupLog::open(&root.join("logs")),
+        None => geopoint_app::startup::StartupLog::none(),
+    });
+    startup.note(
+        "start",
+        &format!(
+            "GeoPoint {} on {} (pid {})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::ARCH,
+            std::process::id()
+        ),
+    );
+    if let Ok(exe) = std::env::current_exe() {
+        startup.note("exe", &exe.display().to_string());
+    }
+    if let Some(root) = &hint {
+        // A panic while the webview is being created is otherwise invisible.
+        let _ = geopoint_app::crash::install_panic_hook(&root.join("logs"));
+    }
+
+    let setup_log = startup.clone();
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             let data_root = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_root)?;
+            let logs = data_root.join("logs");
+            // The early hook pointed at the folder computed before Tauri ran.
+            // When Tauri resolves the same folder it is already correct; when
+            // it does not, the real folder gets its own hook as well.
+            if hint.as_deref() != Some(data_root.as_path()) {
+                let _ = geopoint_app::crash::install_panic_hook(&logs);
+            }
+            setup_log.retarget(&logs);
+            setup_log.note("data-dir", &data_root.display().to_string());
+
             // One window at a time. The lock is advisory and released by the
             // OS when this process ends, so a crash cannot leave a stale one.
             let instance_lock = std::fs::OpenOptions::new()
@@ -861,8 +899,9 @@ pub fn run() {
                 .write(true)
                 .open(data_root.join("instance.lock"))?;
             match instance_lock.try_lock() {
-                Ok(()) => {}
+                Ok(()) => setup_log.note("lock", "acquired"),
                 Err(std::fs::TryLockError::WouldBlock) => {
+                    setup_log.note("lock", "another window holds the lock; standing down");
                     use tauri_plugin_dialog::DialogExt;
                     app.dialog()
                         .message("GeoPoint is already running. Switch to that window.")
@@ -870,11 +909,11 @@ pub fn run() {
                         .blocking_show();
                     std::process::exit(0);
                 }
-                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+                Err(std::fs::TryLockError::Error(e)) => {
+                    setup_log.note("lock", &format!("failed: {e}"));
+                    return Err(e.into());
+                }
             }
-            // Nothing else can show a panic in a windowed build; a failure to
-            // install logging must not stop the app from starting.
-            let _ = geopoint_app::crash::install_panic_hook(&data_root.join("logs"));
             let stored = prefs::load(&data_root);
             let library_root = stored
                 .storage_root
@@ -882,6 +921,7 @@ pub fn run() {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_root.clone());
             std::fs::create_dir_all(&library_root)?;
+            setup_log.note("library", &library_root.display().to_string());
             let library = Library::open(&library_root)?;
             app.manage(AppState {
                 library: Mutex::new(library),
@@ -890,6 +930,7 @@ pub fn run() {
                 library_root,
                 _instance_lock: instance_lock,
             });
+            setup_log.note("state", "commands registered");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -917,7 +958,20 @@ pub fn run() {
             save_diagnostics,
             export_area_csv,
             export_area_summary
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running GeoPoint");
+        ]);
+
+    let app = match builder.build(context) {
+        Ok(app) => app,
+        Err(e) => {
+            // No window will ever show this, so it goes to the file.
+            startup.note("build-failed", &e.to_string());
+            return;
+        }
+    };
+    let events = startup.clone();
+    app.run(move |_app, event| match event {
+        tauri::RunEvent::Ready => events.note("ready", "event loop is running"),
+        tauri::RunEvent::Exit => events.note("exit", "clean exit"),
+        _ => {}
+    });
 }
