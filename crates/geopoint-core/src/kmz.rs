@@ -119,6 +119,8 @@ pub enum KmzError {
     Xml(#[from] quick_xml::Error),
     #[error("archive contains no .kml entry")]
     NoKmlEntry,
+    #[error("file has a .kmz extension but is not a ZIP archive")]
+    NotArchive,
     #[error("kml entry '{name}' is {size} bytes, above the {limit} byte limit")]
     TooLarge { name: String, size: u64, limit: u64 },
     #[error("document is not valid UTF-8: {0}")]

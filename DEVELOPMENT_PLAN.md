@@ -616,3 +616,25 @@ are what protect the "never discard or invent a feature" promise.
 
 **Tests:** 50 pass (14 unit, 7 selection, 3 database export, 8 streaming ingest, 12 subset export,
 6 hostile archive). clippy and fmt clean.
+
+### 2026-11-24 (application layer) — the library the shell will call
+
+`crates/geopoint-app` holds every call the desktop shell needs, with no GUI dependency, so it can be
+tested here. `Library` owns a root directory: `library.db`, `originals/`, `scratch/`, `exports/`.
+
+- **Import** hashes the source, copies it to `originals/<sha256>.<ext>` through a `.part` file and a
+  rename, then indexes the copy — never the user's file — and re-checks the stored hash afterwards.
+  Re-importing identical bytes returns the existing dataset (`deduplicated: true`) without copying or
+  re-indexing it.
+- **Search** exposes the radius and polygon selections from `search.rs`.
+- **Export** always reads the stored original, then re-imports the result and reports the validation
+  outcome alongside the export.
+- A `.kmz` whose bytes are not a ZIP is rejected with an explicit message instead of being parsed as
+  XML.
+
+**Tests:** 57 pass (50 core, 7 library). clippy and fmt clean.
+
+**Not built here:** the Tauri shell. This VM has no WebKitGTK or GTK development headers and the
+account is not root, so a Tauri build cannot be compiled or verified at all. Scaffolding it now would
+add an unbuildable crate to the workspace, so the shell lands when it can be built; the application
+layer is designed to keep that shell thin.

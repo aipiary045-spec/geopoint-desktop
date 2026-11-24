@@ -17,6 +17,8 @@ pub const SCHEMA_VERSION: i64 = 3;
 
 pub type DatasetId = i64;
 pub type FeatureId = i64;
+/// (id, name, feature count, source sha256) as listed to the UI.
+pub type DatasetRow = (DatasetId, String, i64, Option<String>);
 
 #[derive(Debug, Clone)]
 pub struct FolderRow {
@@ -693,6 +695,72 @@ impl Store {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn set_archive_sha(&mut self, dataset_id: DatasetId, sha: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE dataset SET archive_sha256 = ?1 WHERE id = ?2",
+            params![sha, dataset_id],
+        )?;
+        Ok(())
+    }
+
+    /// Every dataset in the library, oldest first.
+    pub fn list_datasets(&self) -> Result<Vec<DatasetRow>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, feature_count, archive_sha256 FROM dataset ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// Find an already-imported dataset with the same source archive.
+    pub fn dataset_by_sha(
+        &self,
+        sha: &str,
+    ) -> Result<Option<(DatasetId, String, i64)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, feature_count FROM dataset WHERE archive_sha256 = ?1 LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![sha])?;
+        match rows.next()? {
+            Some(r) => Ok(Some((r.get(0)?, r.get(1)?, r.get(2)?))),
+            None => Ok(None),
+        }
+    }
+
+    pub fn dataset_sha(&self, dataset_id: DatasetId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT archive_sha256 FROM dataset WHERE id = ?1",
+            params![dataset_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn folder_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM folder WHERE dataset_id = ?1",
+            params![dataset_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Bounding box of every feature with geometry, as (min_lon, min_lat,
+    /// max_lon, max_lat).
+    pub fn dataset_bounds(
+        &self,
+        dataset_id: DatasetId,
+    ) -> Result<Option<(f64, f64, f64, f64)>, StoreError> {
+        let row: (Option<f64>, Option<f64>, Option<f64>, Option<f64>) = self.conn.query_row(
+            "SELECT min(min_lon), min(min_lat), max(max_lon), max(max_lat)
+             FROM feature WHERE dataset_id = ?1",
+            params![dataset_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        Ok(match row {
+            (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
+            _ => None,
+        })
     }
 
     pub fn style_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {

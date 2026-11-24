@@ -176,6 +176,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "geopoint-app"
+version = "0.1.0"
+dependencies = [
+ "geopoint-core",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "geopoint-core"
 version = "0.1.0"
 dependencies = [

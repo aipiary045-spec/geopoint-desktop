@@ -1,0 +1,15 @@
+[package]
+name = "geopoint-app"
+description = "GeoPoint application layer: library, import, selection and export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+geopoint-core = { path = "../geopoint-core" }
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }

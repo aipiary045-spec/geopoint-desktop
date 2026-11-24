@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/geopoint-core"]
+members = ["crates/geopoint-core", "crates/geopoint-app"]
 resolver = "2"
 
 [workspace.package]

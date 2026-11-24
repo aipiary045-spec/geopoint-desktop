@@ -751,6 +751,15 @@ fn extract_kml(
     let is_zip = matches!(probe.read_exact(&mut magic), Ok(()) if &magic == b"PK\x03\x04");
 
     if !is_zip {
+        // A `.kmz` that is not a ZIP is not something we should try to parse as
+        // XML: say so instead of surfacing a confusing parse error deeper in.
+        let claims_kmz = source
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("kmz"))
+            .unwrap_or(false);
+        if claims_kmz {
+            return Err(KmzError::NotArchive.into());
+        }
         return Ok(source.to_path_buf());
     }
 
