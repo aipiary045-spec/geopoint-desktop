@@ -21,6 +21,7 @@ pub mod area;
 pub mod crash;
 pub mod prefs;
 pub mod report;
+pub mod sysinfo;
 pub mod view;
 pub mod windows;
 

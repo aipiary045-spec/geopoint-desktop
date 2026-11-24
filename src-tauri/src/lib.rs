@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use geopoint_app::area::{Area, ExportMode};
 use geopoint_app::prefs::{self, AreaShape, SavedArea, Session};
+use geopoint_app::sysinfo::{self, LibraryFacts};
 use geopoint_app::{ExportPhase, ImportPhase, Library};
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::MapGeometry;
@@ -19,8 +20,12 @@ struct AppState {
     library: Mutex<Library>,
     /// Set while a cancellable operation runs, so a second command can stop it.
     cancel: Mutex<Option<Arc<AtomicBool>>>,
-    /// App-data root, where preferences live. The library may be elsewhere.
+    /// App-data root, where preferences and crash reports live. The library
+    /// may be elsewhere.
     data_root: PathBuf,
+    /// Where the open library lives. Kept separately so the diagnostics panel
+    /// can name it while an import holds the library lock.
+    library_root: PathBuf,
     /// Held for the life of the process: the OS drops the advisory lock when
     /// this process ends, which is what tells a second launch to stand down.
     _instance_lock: File,
@@ -185,6 +190,25 @@ struct SettingsDto {
     library_root: String,
     storage_root: Option<String>,
     requires_restart: bool,
+}
+
+#[derive(Serialize)]
+struct CheckDto {
+    label: &'static str,
+    level: &'static str,
+    detail: String,
+}
+
+#[derive(Serialize)]
+struct DiagnosticsDto {
+    report: String,
+    checks: Vec<CheckDto>,
+    overall: &'static str,
+    data_root: String,
+    library_root: String,
+    logs_dir: String,
+    /// Set once the report has been written to disk.
+    report_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -602,6 +626,140 @@ fn set_storage_root(
     })
 }
 
+/// Hand a path to Windows: a folder opens in Explorer, a file in whatever is
+/// associated with it.
+///
+/// This goes through `ShellExecuteW`, not `cmd /C start`: no shell is involved,
+/// so nothing re-parses the path, and it is handed over as one wide string
+/// exactly as Windows stores it.
+fn shell_open(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+            value.encode_wide().chain(std::iter::once(0)).collect()
+        }
+
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let path_wide = wide(path.as_os_str());
+        // SAFETY: both strings are NUL-terminated and outlive the call; no
+        // window handle, parameter string or working directory is passed; the
+        // return value is interpreted as a status code, never dereferenced.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                path_wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        match geopoint_app::windows::open_result_text(result as isize) {
+            None => Ok(()),
+            Some(message) => Err(message),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("opening folders is only available in the Windows build".to_string())
+    }
+}
+
+/// The library numbers the diagnostics report shows, read without waiting on an
+/// import: a panel that froze the window for the length of a 500 MB import would
+/// be worse than one that says the counts are unavailable.
+fn library_facts(state: &AppState) -> LibraryFacts {
+    match state.library.try_lock() {
+        Ok(lib) => {
+            let storage = lib.storage().unwrap_or_default();
+            let datasets = lib.datasets().unwrap_or_default();
+            LibraryFacts {
+                datasets: datasets.len(),
+                features: datasets.iter().map(|d| d.features).sum(),
+                index_bytes: storage.index_bytes,
+                originals_bytes: storage.originals_bytes,
+                locked: false,
+            }
+        }
+        Err(_) => LibraryFacts {
+            locked: true,
+            ..LibraryFacts::default()
+        },
+    }
+}
+
+fn diagnostics_dto(d: &sysinfo::Diagnostics, report_path: Option<String>) -> DiagnosticsDto {
+    DiagnosticsDto {
+        report: sysinfo::report(d),
+        checks: d
+            .checks()
+            .into_iter()
+            .map(|c| CheckDto {
+                label: c.label,
+                level: c.level.as_str(),
+                detail: c.detail,
+            })
+            .collect(),
+        overall: d.overall().as_str(),
+        data_root: d.data_root.display().to_string(),
+        library_root: d.library_root.display().to_string(),
+        logs_dir: d.logs_dir.display().to_string(),
+        report_path,
+    }
+}
+
+/// Check WebView2, both folders and free space, and build the one-page report
+/// without writing it.
+#[tauri::command]
+async fn diagnostics(app: AppHandle) -> Result<DiagnosticsDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let d = sysinfo::collect(&state.data_root, &state.library_root, library_facts(&state));
+        Ok(diagnostics_dto(&d, None))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Write the report next to the library — or to the temporary folder when the
+/// library is the thing that is broken — so it can be sent without retyping.
+#[tauri::command]
+async fn save_diagnostics(app: AppHandle) -> Result<DiagnosticsDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let d = sysinfo::collect(&state.data_root, &state.library_root, library_facts(&state));
+        let text = sysinfo::report(&d);
+        let path = sysinfo::write_report(&d.library_root, &std::env::temp_dir(), &text)
+            .map_err(err)?;
+        Ok(diagnostics_dto(&d, Some(path.display().to_string())))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Open one of GeoPoint's own folders in Explorer.
+///
+/// The caller names the folder; it cannot pass a path, so this command cannot
+/// be used to open anything outside the app's directories.
+#[tauri::command]
+fn open_folder(app: AppHandle, which: String) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let path = match which.as_str() {
+        "data" => state.data_root.clone(),
+        "logs" => state.data_root.join("logs"),
+        "library" => state.library_root.clone(),
+        other => return Err(format!("unknown folder: {other}")),
+    };
+    std::fs::create_dir_all(&path).map_err(err)?;
+    shell_open(&path)?;
+    Ok(path.display().to_string())
+}
+
 /// Show the export in its folder, with the file selected.
 ///
 /// Explorer is spawned directly (no shell), and the argument is written to the
@@ -635,51 +793,13 @@ fn reveal_file(path: String) -> Result<(), String> {
 
 /// Open a file with whatever Windows has associated with it. For an exported
 /// `.kmz` with Google Earth installed, that is Google Earth.
-///
-/// This goes through `ShellExecuteW`, not `cmd /C start`: no shell is involved,
-/// so nothing re-parses the path, and the file is handed over as one wide
-/// string exactly as Windows stores it.
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let file = PathBuf::from(&path);
     if !file.is_file() {
         return Err(format!("{path} is no longer there"));
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
-            value.encode_wide().chain(std::iter::once(0)).collect()
-        }
-
-        let verb: Vec<u16> = "open\0".encode_utf16().collect();
-        let file_wide = wide(file.as_os_str());
-        // SAFETY: both strings are NUL-terminated and outlive the call; no
-        // window handle, parameter string or working directory is passed; the
-        // return value is interpreted as a status code, never dereferenced.
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                file_wide.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        match geopoint_app::windows::open_result_text(result as isize) {
-            None => Ok(()),
-            Some(message) => Err(message),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = file;
-        Err("opening the export is only available in the Windows build".to_string())
-    }
+    shell_open(&file)
 }
 
 #[tauri::command]
@@ -767,6 +887,7 @@ pub fn run() {
                 library: Mutex::new(library),
                 cancel: Mutex::new(None),
                 data_root,
+                library_root,
                 _instance_lock: instance_lock,
             });
             Ok(())
@@ -791,6 +912,9 @@ pub fn run() {
             set_storage_root,
             reveal_file,
             open_file,
+            open_folder,
+            diagnostics,
+            save_diagnostics,
             export_area_csv,
             export_area_summary
         ])

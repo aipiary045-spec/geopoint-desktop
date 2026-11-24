@@ -1283,3 +1283,51 @@ pushing a `v*` tag builds on `windows-latest` with the stable MSVC toolchain, pa
   installer.
 * Not done there: `cargo test`, clippy, or an installer. The workflow proves the exe compiles and
   links on Windows; only a run proves it starts.
+
+### 2026-11-24 (diagnostics) — a first-run check that can be sent back
+
+The release can now be downloaded, but nothing has ever run it, and a windowed
+build that fails on a stranger's PC says nothing: a missing WebView2 runtime, a
+library folder blocked by antivirus or OneDrive, a full disk and an old crash all
+look the same from here. `crates/geopoint-app/src/sysinfo.rs` checks those four
+things and writes one plain-text page that can be pasted into a message.
+
+* **WebView2**: the three Edge-updater registry keys (32-bit view, native view,
+  per user) are read with `reg.exe`, falling back to the newest
+  `Microsoft\EdgeWebView\Application\<version>` that has `msedgewebview2.exe`
+  (fixed-version deployments are not registered). The parsing is a pure function
+  with tests, and a `reg.exe` that cannot run reports "unknown", not "missing".
+* **Windows edition and build** come from `CurrentVersion`; `ProductName` still
+  says "Windows 10" on Windows 11, so the build number decides.
+* **Both folders** are proved writable by writing, syncing, reading back and
+  deleting a probe file — the failure mode controlled-folder-access produces.
+* **Free space** (free and total, via `fs4`) is graded against what a 500 MB KMZ
+  needs to decode and validate, not against an arbitrary threshold.
+* **Crash reports** are enumerated from `<app data>/logs`, and the newest is
+  copied into the report so a panic needs no second file.
+* The report names the folders, the counts, every check and — deliberately —
+  what it cannot see: import speed, Google Earth acceptance, anything about the
+  KMZ itself. It is written next to the library, falls back to the temp folder
+  when the library is the broken thing, and is atomic.
+* The shell adds `diagnostics`, `save_diagnostics` and `open_folder`
+  (`data`, `logs`, `library` — named, never a caller-supplied path);
+  `ShellExecuteW` moved into one `shell_open` helper shared with `open_file`.
+  Library counts are read with `try_lock`, so opening the panel during a 500 MB
+  import reports "counts unavailable" instead of freezing the window.
+* The sidebar gains a **First-run check** section: one coloured row per check,
+  the report behind a disclosure, **Save report file**, **Copy**, and buttons
+  that open the data folder and the crash logs.
+
+**Checks:** `cargo test --workspace` **201 passed** (12 new, all in `sysinfo`:
+UTC date conversion, count grouping, byte units, free-space levels, registry parsing, write
+probe, blocked folder, locked library, crash summary, report contents and the
+fallback folder); `cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo fmt --check` clean; `npm run build` (tsc + vite) clean;
+`cargo check --target x86_64-pc-windows-gnu` clean for `geopoint-app` **and**
+`src-tauri`, which is what compiles the registry and Program Files probes and
+the new commands. Version bumped to 0.1.2 in all five places.
+
+**Not verified:** the panel has never been rendered, because the browser demo
+hides it and this VM has no Windows; `reg.exe` output is tested against samples,
+not against a real machine; the write probe has not met antivirus; and the
+report has not been sent by anyone yet.

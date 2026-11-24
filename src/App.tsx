@@ -4,6 +4,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AreaSpec,
   Dataset,
+  Diagnostics,
   ExportResult,
   FeatureCollection,
   FeatureDetail,
@@ -18,6 +19,7 @@ import {
   cancelOperation,
   chooseStorageRoot,
   deleteDataset,
+  diagnostics,
   exportArea,
   exportAreaCsv,
   exportAreaSummary,
@@ -31,8 +33,10 @@ import {
   mapShapes,
   onProgress,
   openFile,
+  openFolder,
   previewArea,
   revealFile,
+  saveDiagnostics,
   searchFeatures,
   sessionGet,
   sessionPut,
@@ -177,6 +181,8 @@ export default function App() {
   const [basemap, setBasemap] = useState<Basemap>("street");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [diag, setDiag] = useState<Diagnostics | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
   // The map is created after the session loads, so the saved zoom waits here.
   const restoredZoom = useRef<number | null>(null);
 
@@ -621,6 +627,48 @@ export default function App() {
         setSettings(next);
         setStatus("Library location reset to the default — restart GeoPoint to apply.");
       }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const onDiagnose = async () => {
+    setDiagBusy(true);
+    setStatus(null);
+    try {
+      setDiag(await diagnostics());
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const onSaveDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      setDiag(await saveDiagnostics());
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDiagBusy(false);
+    }
+  };
+
+  const onCopyDiagnostics = async () => {
+    if (!diag) return;
+    try {
+      await navigator.clipboard.writeText(diag.report);
+      setStatus("Diagnostics copied to the clipboard.");
+    } catch {
+      setStatus("Could not copy — save the report file instead.");
+    }
+  };
+
+  const onOpenFolder = async (which: "data" | "logs") => {
+    try {
+      const path = await openFolder(which);
+      if (path) setStatus(`Opened ${path}`);
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     }
@@ -1091,6 +1139,67 @@ export default function App() {
             </>
           )}
         </section>
+
+        {isDesktop && (
+          <section>
+            <div className="section-head">
+              <h2>First-run check</h2>
+              <button
+                className="link"
+                onClick={() => void onDiagnose()}
+                disabled={diagBusy}
+              >
+                {diagBusy ? "Checking…" : diag ? "Again" : "Run"}
+              </button>
+            </div>
+            <p className="hint">
+              WebView2, whether GeoPoint can write to its folders, and free space.
+              Nothing leaves this computer.
+            </p>
+            <div className="row2">
+              <button className="ghost" onClick={() => void onOpenFolder("data")}>
+                Data folder
+              </button>
+              <button className="ghost" onClick={() => void onOpenFolder("logs")}>
+                Crash logs
+              </button>
+            </div>
+            {diag && (
+              <>
+                <ul className="checks">
+                  {diag.checks.map((c) => (
+                    <li key={c.label} className={`check-row ${c.level}`}>
+                      <span className="mark" aria-hidden="true">
+                        {c.level === "ok" ? "✓" : c.level === "warn" ? "!" : "×"}
+                      </span>
+                      <div>
+                        <strong>{c.label}</strong>
+                        <p className="hint">{c.detail}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+                <details className="diag">
+                  <summary className="hint">The report</summary>
+                  <pre className="diag-report">{diag.report}</pre>
+                </details>
+                <div className="row2">
+                  <button
+                    className="ghost"
+                    onClick={() => void onSaveDiagnostics()}
+                    disabled={diagBusy}
+                  >
+                    Save report file
+                  </button>
+                  <button className="ghost" onClick={() => void onCopyDiagnostics()}>
+                    Copy
+                  </button>
+                </div>
+                {diag.report_path && <p className="hint break">{diag.report_path}</p>}
+              </>
+            )}
+          </section>
+        )}
 
         <section className="preview">
           <h2>In this area</h2>

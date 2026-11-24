@@ -303,6 +303,44 @@ export async function settingsGet(): Promise<Settings | null> {
   return invoke<Settings>("settings_get");
 }
 
+/** One row of the first-run check. */
+export interface DiagnosticCheck {
+  label: string;
+  level: "ok" | "warn" | "bad";
+  detail: string;
+}
+
+/** What the first-run check found on this machine. */
+export interface Diagnostics {
+  report: string;
+  checks: DiagnosticCheck[];
+  overall: "ok" | "warn" | "bad";
+  data_root: string;
+  library_root: string;
+  logs_dir: string;
+  report_path: string | null;
+}
+
+/** Inspect WebView2, the two folders and free space, without writing anything. */
+export async function diagnostics(): Promise<Diagnostics | null> {
+  if (!isDesktop) return null;
+  return invoke<Diagnostics>("diagnostics");
+}
+
+/** Run the checks and write the one-page report next to the library. */
+export async function saveDiagnostics(): Promise<Diagnostics | null> {
+  if (!isDesktop) return null;
+  return invoke<Diagnostics>("save_diagnostics");
+}
+
+/** Open one of GeoPoint's own folders in Explorer. */
+export async function openFolder(
+  which: "data" | "logs" | "library",
+): Promise<string | null> {
+  if (!isDesktop) return null;
+  return invoke<string>("open_folder", { which });
+}
+
 /** Pick a different library location; it is used from the next start. */
 export async function chooseStorageRoot(): Promise<Settings | null> {
   guard();

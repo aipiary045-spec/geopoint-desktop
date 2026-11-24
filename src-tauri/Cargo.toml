@@ -1,6 +1,6 @@
 [package]
 name = "geopoint-desktop"
-version = "0.1.1"
+version = "0.1.2"
 description = "GeoPoint — export the KMZ for an area"
 edition = "2021"
 rust-version = "1.90"
