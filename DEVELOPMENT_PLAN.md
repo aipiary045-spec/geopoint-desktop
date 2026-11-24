@@ -584,3 +584,35 @@ and `<Placemark/>` survive import and export.
 **Still unverified everywhere:** Google Earth Pro rendering, Windows/MSVC build, real-world KMZ
 compression ratios (no real files available yet), and the 250/500 MB sizes — the ladder is blocked on
 both the memory work and real fixtures.
+
+### 2026-11-24 (selection) — radius and polygon search
+
+`search.rs` answers the two selection gestures the product is built around. Both start with the
+R\*Tree bounding-box prefilter and then run an exact geometry test per candidate, because a bbox hit
+is not an intersection: a polygon corner can sit in the box and still miss the circle.
+
+Semantics are "any overlap", matching the export rule of keeping whole geometries:
+
+- a point counts when it lies inside the region;
+- a line counts when any vertex is inside, or any segment crosses the boundary, so a line whose
+  endpoints are both outside is still selected when it clips the area;
+- a polygon counts when its edges cross the region, when the region lies inside its outline, and
+  **not** when the region sits entirely inside one of its holes;
+- a feature with no geometry is never selected — a bbox alone is not evidence of coverage.
+
+**Measured on the 100k fixture (schema v3 database):**
+
+| Gesture | Hits | Time |
+|---|---|---|
+| 2 km radius | 34,828 | 536 ms |
+| 20 km radius | 100,000 | 1.33 s |
+| polygon ≈ 4×4 km | 23,000 | 344 ms |
+| polygon ≈ 40×40 km | 100,000 | 1.26 s |
+
+Per-candidate geometry is fetched one feature at a time; batching those reads is the obvious
+optimization if interactive dragging of the radius needs lower latency. Correctness comes first
+here, and the exactness tests (bbox-only feature, hole interior, crossing line, partial polygon)
+are what protect the "never discard or invent a feature" promise.
+
+**Tests:** 50 pass (14 unit, 7 selection, 3 database export, 8 streaming ingest, 12 subset export,
+6 hostile archive). clippy and fmt clean.

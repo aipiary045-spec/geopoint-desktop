@@ -7,6 +7,7 @@
 pub mod export;
 pub mod ingest;
 pub mod kmz;
+pub mod search;
 pub mod store;
 pub mod tree;
 pub mod validate;

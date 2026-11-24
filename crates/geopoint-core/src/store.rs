@@ -681,6 +681,20 @@ impl Store {
         )?)
     }
 
+    /// Geometry parts of a feature: (part, role, coordinates) in part order.
+    pub fn geometries(
+        &self,
+        feature_id: FeatureId,
+    ) -> Result<Vec<(i64, String, String)>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT part, role, coords FROM geometry WHERE feature_id = ?1 ORDER BY part",
+        )?;
+        let rows = stmt.query_map(params![feature_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn style_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT count(*) FROM style WHERE dataset_id = ?1",
