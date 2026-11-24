@@ -548,6 +548,15 @@ impl Store {
     ///
     /// Selection previews only need names, and loading `raw_xml` for a wide
     /// area would read the whole dataset to show five labels.
+    /// All feature ids in a dataset, without loading markup.
+    pub fn feature_ids(&self, dataset_id: DatasetId) -> Result<Vec<FeatureId>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM feature WHERE dataset_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![dataset_id], |r| r.get(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn feature_names(
         &self,
         dataset_id: DatasetId,

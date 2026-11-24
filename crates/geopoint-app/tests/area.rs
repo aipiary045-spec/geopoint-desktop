@@ -418,6 +418,35 @@ fn a_preview_reports_land_area_and_road_length() {
 
     // 0.01 degrees square at the equator is about 1.237 km²; the road is
     // about 1113 m. The measurement is a local approximation, so allow 0.5%.
+    // Exporting the same area must report the same land and road, measured from
+    // the file that was actually written rather than the selection.
+    let out = root.join("exports").join("shapes.kmz");
+    let exported = lib
+        .export_area(
+            imported.dataset_id,
+            &Area::Circle(Circle {
+                lon: 0.005,
+                lat: 0.005,
+                radius_m: 2000.0,
+            }),
+            ExportMode::WholeFeatures,
+            &out,
+            None,
+        )
+        .unwrap();
+    assert!(
+        (exported.summary.totals.area_m2 - preview.totals.area_m2).abs() < 1.0,
+        "preview {:?} vs export {:?}",
+        preview.totals,
+        exported.summary.totals
+    );
+    assert!(
+        (exported.summary.totals.length_m - preview.totals.length_m).abs() < 1.0,
+        "preview {:?} vs export {:?}",
+        preview.totals,
+        exported.summary.totals
+    );
+
     let area_error = (preview.totals.area_m2 - 1_237_000.0).abs() / 1_237_000.0;
     assert!(area_error < 0.005, "area {:.0} m²", preview.totals.area_m2);
     let length_error = (preview.totals.length_m - 1113.2).abs() / 1113.2;

@@ -43,6 +43,7 @@ by `crates/geopoint-app/tests/area.rs`:
 | Nothing left to guess | `NothingSelected` when the area is empty; `clipped_away` and warnings when clipping removes geometry | `an_area_with_nothing_in_it_says_so` |
 | Know before writing | `preview_area` returns the exact count plus up to five names and an unnamed count, writing no file | `a_preview_counts_the_area_and_names_a_few_features`, `a_preview_caps_the_sample_and_counts_unnamed_features` |
 | Know how much land and road | `preview_area().totals` gives polygon area (holes subtracted), line length and geometry counts | `a_preview_reports_land_area_and_road_length` |
+| Know what you got | `ExportSummary::totals` is measured on the re-imported file, so it describes the export, not the selection | same test compares preview totals with export totals |
 
 **The one decision the user must make:** features that *cross* the boundary. `ExportMode::WholeFeatures`
 (default) keeps them complete, so the file can contain geometry slightly outside the area — no data is
@@ -748,3 +749,22 @@ the indexed geometry rather than the raw markup, so a wide area does not re-read
 **Tests:** 98 pass. The measurement suite pins a 0.01° square at the equator to 1.237 km² (0.5%), a
 0.01° line to 1113.2 m (0.5%), checks area scaling by cos(latitude) at 60°, and checks hole subtraction
 against independently computed ring areas.
+
+### 2026-11-24 (preview cost + export totals)
+
+**Preview cost on the 100k fixture** (`bench_preview`, 100k polygons, one dataset):
+
+| Area | Hits | Selection | Names | Measure | Total |
+|---|---|---|---|---|---|
+| 2 km radius | 34,828 | 254 ms | 56 ms | 101 ms | **411 ms** |
+| 20 km radius | 100,000 | 677 ms | 196 ms | 317 ms | **1.19 s** |
+
+The first 2 km run took 675 ms and the warm run 411 ms, so the table above is warm-cache. Selection
+still dominates; measurement is about a quarter of a wide preview. Caching per-feature totals at import
+would remove it, and is worth doing only if a real dataset shows the drag feeling slow — no measurement
+says it is yet.
+
+**Export now reports what it wrote.** `ExportSummary::totals` comes from `ValidationReport::totals`,
+which is measured on the **re-imported output**, not on the selection. That matters for clipping: a
+clipped export reports the land and road inside the boundary, which is not the same as what was
+selected. The tree-based `validate_subset` has no index, so its totals are `None`.

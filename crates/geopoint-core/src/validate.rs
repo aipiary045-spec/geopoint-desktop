@@ -9,6 +9,7 @@ use std::path::Path;
 
 use crate::export::ExportError;
 use crate::kmz;
+use crate::measure::{measure_feature, Totals};
 use crate::store::{DatasetId, Store};
 use crate::tree::{Document, Feature};
 
@@ -18,6 +19,9 @@ pub struct ValidationReport {
     pub source_features: usize,
     pub exported_features: usize,
     pub mismatches: Vec<String>,
+    /// Area and length actually present in the exported file, when the check
+    /// re-imported it. `None` for the tree-based comparison, which has no index.
+    pub totals: Option<Totals>,
 }
 
 /// Compare an export against the source, in selection order.
@@ -142,6 +146,7 @@ mod db_validate {
 
         let mine = source.export_features(dataset_id, expected_ids)?;
         let theirs = fresh.export_features(ingested.dataset_id, None)?;
+        let totals = Some(totals_of(&fresh, ingested.dataset_id)?);
 
         let mut mismatches = Vec::new();
         if mine.len() != theirs.len() {
@@ -229,6 +234,7 @@ mod db_validate {
             source_features: mine.len(),
             exported_features: theirs.len(),
             mismatches,
+            totals,
         })
     }
 }
@@ -289,6 +295,7 @@ pub fn validate_clipped_export(
         source_features: store.feature_count(dataset_id)? as usize,
         exported_features: report.features,
         mismatches,
+        totals: None,
     })
 }
 
@@ -309,4 +316,15 @@ fn coordinates_in(raw: &str) -> Vec<crate::search::Point> {
         cursor = text_end;
     }
     out
+}
+
+/// Measure a dataset from its index: area, length and geometry counts.
+fn totals_of(store: &Store, dataset_id: DatasetId) -> Result<Totals, crate::store::StoreError> {
+    let ids = store.feature_ids(dataset_id)?;
+    let mut geometry = store.geometries_for(&ids)?;
+    let mut totals = Totals::default();
+    for id in &ids {
+        totals.add(measure_feature(&geometry.remove(id).unwrap_or_default()));
+    }
+    Ok(totals)
 }

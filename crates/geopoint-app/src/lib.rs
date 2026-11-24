@@ -26,6 +26,7 @@ use geopoint_core::clip::ClipRegion;
 use geopoint_core::export::{export_dataset, DatasetExportOptions, ExportError};
 use geopoint_core::ingest::{ingest, IngestError};
 use geopoint_core::kmz::ArchiveLimits;
+use geopoint_core::measure::Totals;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
 use geopoint_core::store::{DatasetId, FeatureId, Store, StoreError};
 use geopoint_core::validate::{
@@ -91,6 +92,8 @@ pub struct ExportSummary {
     /// Result of re-importing the output and comparing it with the index.
     pub validation_ok: bool,
     pub mismatches: Vec<String>,
+    /// Area and length actually written to the file, measured on re-import.
+    pub totals: Totals,
 }
 
 pub struct Library {
@@ -295,6 +298,7 @@ impl Library {
             warnings: report.warnings,
             validation_ok: validation.ok,
             mismatches: validation.mismatches,
+            totals: validation.totals.unwrap_or_default(),
         })
     }
 
