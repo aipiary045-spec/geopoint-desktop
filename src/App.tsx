@@ -23,6 +23,15 @@ type Mode = "circle" | "draw";
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
 
+/** Screen distance between traced points; keeps a freehand outline affordable. */
+const TRACE_STEP_PX = 6;
+const MAX_TRACE_POINTS = 2_000;
+
+function hitVertex(m: maplibregl.Map, point: maplibregl.Point): boolean {
+  if (!m.getLayer("vertices")) return false;
+  return m.queryRenderedFeatures(point, { layers: ["vertices"] }).length > 0;
+}
+
 function ringOf(lon: number, lat: number, radiusM: number): [number, number][] {
   const dLat = radiusM / 111_320;
   const dLon = radiusM / (111_320 * Math.max(Math.cos((lat * Math.PI) / 180), 1e-6));
@@ -53,6 +62,10 @@ export default function App() {
   const map = useRef<maplibregl.Map | null>(null);
   const selectedRef = useRef<number | null>(null);
   const modeRef = useRef<Mode>("circle");
+  const tracing = useRef(false);
+  const traced = useRef(false);
+  const draggingVertex = useRef<number | null>(null);
+  const lastTracePoint = useRef<maplibregl.Point | null>(null);
 
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -157,6 +170,19 @@ export default function App() {
         },
       });
 
+      m.addSource("vertices", { type: "geojson", data: empty() as never });
+      m.addLayer({
+        id: "vertices",
+        type: "circle",
+        source: "vertices",
+        paint: {
+          "circle-radius": 4.5,
+          "circle-color": "#0b1017",
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": "#fbbf24",
+        },
+      });
+
       m.addSource("area", { type: "geojson", data: empty() as never });
       m.addLayer({
         id: "area-fill",
@@ -168,18 +194,61 @@ export default function App() {
         id: "area-line",
         type: "line",
         source: "area",
-        paint: { "line-color": "#fbbf24", "line-width": 2, "line-dasharray": [2, 1.5] },
+        // Solid, not dashed: a traced ring has many short segments and MapLibre
+        // draws a dash per segment, which turns the outline into chevrons.
+        paint: { "line-color": "#fbbf24", "line-width": 2, "line-opacity": 0.9 },
       });
       void loadShapes();
       setMapReady(true);
     });
 
-    m.on("click", (e) => {
-      if (modeRef.current === "draw") {
-        setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
-      } else {
-        setCenter([e.lngLat.lng, e.lngLat.lat]);
+    // Drawing uses mousedown/mousemove/mouseup so a traced drag is not also
+    // counted as a click. A press that never moves is a single corner.
+    m.on("mousedown", (e) => {
+      if (modeRef.current !== "draw" || e.originalEvent.button !== 0) return;
+      const hit = m.queryRenderedFeatures(e.point, { layers: ["vertices"] });
+      const index = Number(hit[0]?.properties?.index);
+      if (hit.length > 0 && Number.isInteger(index)) {
+        draggingVertex.current = index;
+        return;
       }
+      tracing.current = true;
+      traced.current = false;
+      lastTracePoint.current = e.point;
+    });
+
+    m.on("mousemove", (e) => {
+      if (modeRef.current !== "draw") return;
+      const vertex = draggingVertex.current;
+      if (vertex !== null) {
+        setRing((r) => r.map((p, i) => (i === vertex ? [e.lngLat.lng, e.lngLat.lat] : p)));
+        return;
+      }
+      if (!tracing.current) {
+        m.getCanvas().style.cursor = hitVertex(m, e.point) ? "pointer" : "crosshair";
+        return;
+      }
+      const last = lastTracePoint.current;
+      if (last !== null && last.dist(e.point) < TRACE_STEP_PX) return;
+      lastTracePoint.current = e.point;
+      traced.current = true;
+      setRing((r) =>
+        r.length >= MAX_TRACE_POINTS ? r : [...r, [e.lngLat.lng, e.lngLat.lat]],
+      );
+    });
+
+    m.on("mouseup", (e) => {
+      if (draggingVertex.current !== null) {
+        draggingVertex.current = null;
+        return;
+      }
+      if (!tracing.current) return;
+      tracing.current = false;
+      if (!traced.current) setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
+    });
+
+    m.on("click", (e) => {
+      if (modeRef.current === "circle") setCenter([e.lngLat.lng, e.lngLat.lat]);
     });
     m.on("moveend", () => void loadShapes());
 
@@ -193,6 +262,42 @@ export default function App() {
     modeRef.current = mode;
     if (mode === "circle") setRing([]);
   }, [mode]);
+
+  // Dragging the map would fight the trace gesture, so panning is off while the
+  // draw tool is active. Wheel zoom and the arrow keys still work.
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !mapReady) return;
+    if (mode === "draw") m.dragPan.disable();
+    else m.dragPan.enable();
+    m.getCanvas().style.cursor = mode === "draw" ? "crosshair" : "";
+  }, [mode, mapReady]);
+
+  // Corner handles, so a placed point can be picked up and moved.
+  useEffect(() => {
+    if (!mapReady) return;
+    // A traced ring can hold hundreds of points; drawing a handle for each one
+    // collapses them into a chain, so handles are thinned to about two dozen.
+    // The handle still carries its real index, so it moves that exact vertex.
+    const stride = Math.max(1, Math.ceil(ring.length / 24));
+    setSource("vertices", {
+      type: "FeatureCollection",
+      features:
+        mode === "draw"
+          ? ring.flatMap((p, index) =>
+              index % stride === 0
+                ? [
+                    {
+                      type: "Feature",
+                      properties: { index },
+                      geometry: { type: "Point", coordinates: p },
+                    },
+                  ]
+                : [],
+            )
+          : [],
+    });
+  }, [ring, mode, mapReady, setSource]);
 
   // The selection outline follows the fields, the slider and the drawn ring.
   useEffect(() => {
@@ -479,7 +584,8 @@ export default function App() {
           ) : (
             <>
               <p className="hint">
-                Click the map to add corners. {ring.length} point
+                Click to add a corner, or drag to trace the outline and close the loop back at
+                your start. Drag a corner handle to move it. {ring.length} point
                 {ring.length === 1 ? "" : "s"} so far
                 {ring.length < 3 ? " — at least 3 needed." : "."}
               </p>

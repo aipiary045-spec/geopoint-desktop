@@ -959,3 +959,30 @@ return 200, 22-feature dataset lists, preview reads 15 features / 2.47 km² / 20
 "Fern Moor Gate" flies to it and the preview drops to 8, and three map clicks in draw mode produce a
 polygon with a 3-feature / 57.98 ha preview. Not verified: anything in the Tauri window, Google Earth,
 Windows, or real KMZ data.
+
+### 2026-11-24 (drawing) — trace the area, move a corner, count what really touches
+
+Area drawing was corner-by-corner only. The draw tool now takes two gestures on the same button: a
+**drag traces** the outline, sampling a point every 6 screen pixels and capping the ring at 2 000 points;
+a press that never moves still adds a **single corner**. A press on an existing corner handle picks that
+corner up and **moves it**; handles are a MapLibre circle layer hit-tested with `queryRenderedFeatures`,
+so the hit test is on screen rather than in geometry. A traced ring gets about two dozen handles
+(`stride = ceil(n / 24)`, each carrying its real vertex index), because one handle per point collapsed
+into a chain of overlapping rings, and the outline is solid rather than dashed because MapLibre draws a
+dash per segment, which turned a dense ring into chevrons. Panning is disabled while the draw tool is active
+(dragging would fight the trace); wheel zoom and the arrow keys still work. Drawing moved from `click`
+to `mousedown`/`mousemove`/`mouseup` because MapLibre only suppresses a click after its own pan
+handlers have run, and those are off here.
+
+The browser demo's preview counted any feature whose bounding box met the area's bounding box. The core
+never did that: `search.rs` uses the R\*Tree box only as a prefilter, then runs segment/ring
+intersection, point-to-segment distance for circles, and an area-inside-polygon containment check.
+`src/demo.ts` now mirrors those rules, so a circle sitting in the corner of a line's bbox counts
+nothing, a line crossing the area counts, and an area wholly inside a polygon counts.
+
+Verified in the cloud browser: dragging a loop produced 80 corners and a 16-feature preview; sweeping
+for the pointer cursor found a corner handle, and dragging it left the corner count at 80 while the
+preview changed 16 → 18 (corner moved, no corner added); a plain click then produced 81. Demo math was
+also checked directly against crafted cases: bbox-only circle → 0, circle on a line → 3, circle inside
+the reservoir polygon → 1, empty area → 0, small polygon in the same gap → 0, polygon around
+Millbrook → 4. Not re-run: the Rust workspace (no Rust changed), the Tauri window, Windows, real KMZ.

@@ -152,32 +152,115 @@ function pointInRing(point: Position, ring: Position[]): boolean {
   return inside;
 }
 
-function circleRing(lon: number, lat: number, radiusM: number): Position[] {
-  const ring: Position[] = [];
-  for (let i = 0; i <= 96; i++) {
-    const angle = (i / 96) * Math.PI * 2;
-    ring.push(offset(lon, lat, Math.cos(angle) * radiusM, Math.sin(angle) * radiusM));
+function cross(o: Position, a: Position, b: Position): number {
+  return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+}
+
+function onSegment(a: Position, b: Position, p: Position): boolean {
+  return (
+    p[0] >= Math.min(a[0], b[0]) &&
+    p[0] <= Math.max(a[0], b[0]) &&
+    p[1] >= Math.min(a[1], b[1]) &&
+    p[1] <= Math.max(a[1], b[1])
+  );
+}
+
+/** True when two segments cross or touch. */
+function segmentsCross(a: Position, b: Position, c: Position, d: Position): boolean {
+  const d1 = cross(c, d, a);
+  const d2 = cross(c, d, b);
+  const d3 = cross(a, b, c);
+  const d4 = cross(a, b, d);
+  if (
+    ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+    ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+  ) {
+    return true;
   }
-  return ring;
+  return (
+    (d1 === 0 && onSegment(c, d, a)) ||
+    (d2 === 0 && onSegment(c, d, b)) ||
+    (d3 === 0 && onSegment(a, b, c)) ||
+    (d4 === 0 && onSegment(a, b, d))
+  );
 }
 
-interface Area {
-  ring: Position[];
-  containsPoint: (point: Position) => boolean;
+/** Metres from a point to a segment, on a local tangent plane. */
+function metresToSegment(a: Position, b: Position, p: Position): number {
+  const lat0 = ((a[1] + b[1]) / 2 + p[1]) / 2;
+  const kx = 111_320 * Math.max(Math.abs(Math.cos(toRad(lat0))), 1e-6);
+  const ky = 111_320;
+  const ax = (a[0] - p[0]) * kx;
+  const ay = (a[1] - p[1]) * ky;
+  const bx = (b[0] - p[0]) * kx;
+  const by = (b[1] - p[1]) * ky;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(ax, ay);
+  const t = Math.min(1, Math.max(0, -(ax * dx + ay * dy) / len2));
+  return Math.hypot(ax + t * dx, ay + t * dy);
 }
 
-function areaOf(spec: AreaSpec): Area | null {
+/** The drawn ring, closed; null when it is not a usable polygon. */
+function areaRing(spec: AreaSpec): Position[] | null {
+  if (spec.kind !== "polygon" || spec.ring.length < 3) return null;
+  return [...spec.ring, spec.ring[0]];
+}
+
+function pointInArea(point: Position, spec: AreaSpec): boolean {
   if (spec.kind === "circle") {
-    if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return null;
-    const ring = circleRing(spec.lon, spec.lat, spec.radiusM);
-    return {
-      ring,
-      containsPoint: (point) => metresBetween([spec.lon, spec.lat], point) <= spec.radiusM,
-    };
+    if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return false;
+    return metresBetween([spec.lon, spec.lat], point) <= spec.radiusM;
   }
-  if (spec.ring.length < 3) return null;
-  const ring = [...spec.ring, spec.ring[0]];
-  return { ring, containsPoint: (point) => pointInRing(point, ring) };
+  const ring = areaRing(spec);
+  return ring ? pointInRing(point, ring) : false;
+}
+
+function segmentHitsArea(a: Position, b: Position, spec: AreaSpec): boolean {
+  if (spec.kind === "circle") {
+    if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return false;
+    return metresToSegment(a, b, [spec.lon, spec.lat]) <= spec.radiusM;
+  }
+  const ring = areaRing(spec);
+  if (!ring) return false;
+  for (let i = 1; i < ring.length; i++) {
+    if (segmentsCross(a, b, ring[i - 1], ring[i])) return true;
+  }
+  return false;
+}
+
+/** Mirrors the core: any overlap counts, including a segment that crosses with
+ * both endpoints outside. */
+function pathTouchesArea(path: Position[], spec: AreaSpec): boolean {
+  if (path.some((point) => pointInArea(point, spec))) return true;
+  for (let i = 1; i < path.length; i++) {
+    if (segmentHitsArea(path[i - 1], path[i], spec)) return true;
+  }
+  const first = path[0];
+  const last = path[path.length - 1];
+  if (path.length > 2 && (first[0] !== last[0] || first[1] !== last[1])) {
+    if (segmentHitsArea(last, first, spec)) return true;
+  }
+  return false;
+}
+
+function areaAnchor(spec: AreaSpec): Position {
+  return spec.kind === "circle" ? [spec.lon, spec.lat] : spec.ring[0];
+}
+
+function featureTouchesArea(feature: DemoFeature, spec: AreaSpec): boolean {
+  if (feature.geometry.type === "Point") return pointInArea(feature.geometry.coordinates, spec);
+  if (feature.geometry.type === "LineString") {
+    return pathTouchesArea(feature.geometry.coordinates, spec);
+  }
+  const [outer, ...holes] = feature.geometry.coordinates;
+  if (!outer) return false;
+  if (pathTouchesArea(outer, spec)) return true;
+  // The area can sit entirely inside the polygon without its outline touching
+  // anything.
+  const anchor = areaAnchor(spec);
+  return pointInRing(anchor, outer) && !holes.some((hole) => pointInRing(anchor, hole));
 }
 
 const features: DemoFeature[] = [];
@@ -336,8 +419,7 @@ export function demoMapShapes(
 }
 
 export function demoPreview(spec: AreaSpec): Preview {
-  const area = areaOf(spec);
-  if (area === null) {
+  if (spec.kind === "polygon" && spec.ring.length < 3) {
     return {
       count: 0,
       sample: [],
@@ -345,11 +427,7 @@ export function demoPreview(spec: AreaSpec): Preview {
       totals: { area_m2: 0, length_m: 0, polygons: 0, lines: 0, points: 0 },
     };
   }
-  const areaBox = bboxOf(area.ring);
-  const selected = DEMO_FEATURES.filter((f) => {
-    if (f.geometry.type === "Point") return area.containsPoint(f.geometry.coordinates);
-    return boxesOverlap(bboxOf(positionsOf(f.geometry)), areaBox);
-  });
+  const selected = DEMO_FEATURES.filter((feature) => featureTouchesArea(feature, spec));
 
   const totals = { area_m2: 0, length_m: 0, polygons: 0, lines: 0, points: 0 };
   for (const f of selected) {
