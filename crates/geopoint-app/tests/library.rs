@@ -146,11 +146,18 @@ fn plain_kml_imports_and_is_stored_with_its_extension() {
 #[test]
 fn exporting_a_dataset_without_a_stored_original_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let mut lib = Library::open(&dir.path().join("library")).unwrap();
-    // A dataset created directly in the store has no original on disk.
-    let id = lib.store().dataset_by_sha("nope").unwrap();
-    assert!(id.is_none());
-    let _ = &mut lib;
+    let root = dir.path().join("library");
+    let lib = Library::open(&root).unwrap();
+    // A dataset that never came through import has no original on disk.
+    let mut store = geopoint_core::store::Store::open(&root.join("library.db")).unwrap();
+    let id = store.create_dataset("orphan", None).unwrap();
+    drop(store);
+
+    let err = lib
+        .export(id, None, &root.join("exports").join("x.kmz"), None)
+        .unwrap_err();
+    assert!(format!("{err}").contains("no stored original"), "{err}");
+    assert!(!root.join("exports").join("x.kmz").exists());
 }
 
 #[test]
