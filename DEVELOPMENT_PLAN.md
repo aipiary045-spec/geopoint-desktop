@@ -602,17 +602,17 @@ Semantics are "any overlap", matching the export rule of keeping whole geometrie
 
 **Measured on the 100k fixture (schema v3 database):**
 
-| Gesture | Hits | Time |
-|---|---|---|
-| 2 km radius | 34,828 | 536 ms |
-| 20 km radius | 100,000 | 1.33 s |
-| polygon ≈ 4×4 km | 23,000 | 344 ms |
-| polygon ≈ 40×40 km | 100,000 | 1.26 s |
+| Gesture | Hits | Before batching | Batched |
+|---|---|---|---|
+| 2 km radius | 34,828 | 536 ms | **270 ms** |
+| 20 km radius | 100,000 | 1.33 s | **581 ms** |
+| polygon ≈ 4×4 km | 23,000 | 344 ms | **153 ms** |
+| polygon ≈ 40×40 km | 100,000 | 1.26 s | **516 ms** |
 
-Per-candidate geometry is fetched one feature at a time; batching those reads is the obvious
-optimization if interactive dragging of the radius needs lower latency. Correctness comes first
-here, and the exactness tests (bbox-only feature, hole interior, crossing line, partial polygon)
-are what protect the "never discard or invent a feature" promise.
+Geometry for bbox candidates is now read in chunks of 400 ids per statement instead of one query
+per feature; hit counts are identical, so this was pure overhead. The remaining cost is the
+geometry test itself. The exactness tests (bbox-only feature, hole interior, crossing line, partial
+polygon) are what protect the "never discard or invent a feature" promise.
 
 **Tests:** 50 pass (14 unit, 7 selection, 3 database export, 8 streaming ingest, 12 subset export,
 6 hostile archive). clippy and fmt clean.

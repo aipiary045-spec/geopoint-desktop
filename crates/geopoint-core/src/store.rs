@@ -19,6 +19,10 @@ pub type DatasetId = i64;
 pub type FeatureId = i64;
 /// (id, name, feature count, source sha256) as listed to the UI.
 pub type DatasetRow = (DatasetId, String, i64, Option<String>);
+/// One geometry part: (part index, role, KML coordinates text).
+pub type GeometryRow = (i64, String, String);
+/// Geometry parts keyed by feature id, as used by area selection.
+pub type FeatureGeometry = HashMap<FeatureId, Vec<GeometryRow>>;
 
 #[derive(Debug, Clone)]
 pub struct FolderRow {
@@ -684,10 +688,7 @@ impl Store {
     }
 
     /// Geometry parts of a feature: (part, role, coordinates) in part order.
-    pub fn geometries(
-        &self,
-        feature_id: FeatureId,
-    ) -> Result<Vec<(i64, String, String)>, StoreError> {
+    pub fn geometries(&self, feature_id: FeatureId) -> Result<Vec<GeometryRow>, StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT part, role, coords FROM geometry WHERE feature_id = ?1 ORDER BY part",
         )?;
@@ -761,6 +762,38 @@ impl Store {
             (Some(a), Some(b), Some(c), Some(d)) => Some((a, b, c, d)),
             _ => None,
         })
+    }
+
+    /// Geometry rows for many features at once, keyed by feature id.
+    ///
+    /// Selection fetches geometry for every bbox candidate, so doing it one
+    /// feature at a time turns a single gesture into tens of thousands of
+    /// statements. Ids are chunked to stay under SQLite's variable limit.
+    pub fn geometries_for(&self, ids: &[FeatureId]) -> Result<FeatureGeometry, StoreError> {
+        let mut out: FeatureGeometry = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT feature_id, part, role, coords FROM geometry
+                 WHERE feature_id IN ({marks}) ORDER BY feature_id, part"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, FeatureId>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (feature_id, part, role, coords) = row?;
+                out.entry(feature_id)
+                    .or_default()
+                    .push((part, role, coords));
+            }
+        }
+        Ok(out)
     }
 
     pub fn style_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {

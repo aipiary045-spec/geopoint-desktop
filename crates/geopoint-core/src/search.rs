@@ -7,7 +7,7 @@
 //! edge clips it, which matches the default export rule of keeping whole
 //! geometries.
 
-use crate::store::{DatasetId, FeatureId, FeatureRow, Store, StoreError};
+use crate::store::{DatasetId, FeatureGeometry, FeatureId, FeatureRow, Store, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Circle {
@@ -37,7 +37,7 @@ pub fn select_circle(
         dataset_id,
         (min_lon, min_lat, max_lon, max_lat),
         limit,
-        |f| feature_intersects(store, f, &Region::Circle(*circle)),
+        |f, g| Ok(feature_intersects(f, g, &Region::Circle(*circle))),
     )
 }
 
@@ -70,7 +70,7 @@ pub fn select_polygon(
         dataset_id,
         (min_lon, min_lat, max_lon, max_lat),
         limit,
-        |f| feature_intersects(store, f, &region),
+        |f, g| Ok(feature_intersects(f, g, &region)),
     )
 }
 
@@ -82,12 +82,18 @@ fn select_with<F>(
     mut exact: F,
 ) -> Result<Vec<FeatureId>, StoreError>
 where
-    F: FnMut(&FeatureRow) -> Result<bool, StoreError>,
+    F: FnMut(&FeatureRow, &FeatureGeometry) -> Result<bool, StoreError>,
 {
     let candidates = store.features_in_bbox(dataset_id, bbox.0, bbox.1, bbox.2, bbox.3, limit)?;
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    // One batched read for all candidates instead of one statement per feature.
+    let ids: Vec<FeatureId> = candidates.iter().map(|c| c.id).collect();
+    let geometry = store.geometries_for(&ids)?;
     let mut out = Vec::new();
-    for candidate in candidates {
-        if exact(&candidate)? {
+    for candidate in &candidates {
+        if exact(candidate, &geometry)? {
             out.push(candidate.id);
         }
     }
@@ -108,25 +114,23 @@ fn circle_bbox(c: &Circle) -> (f64, f64, f64, f64) {
 
 /// A feature with no geometry rows (or one GeoPoint cannot interpret) is not
 /// selected: a bbox alone is not evidence that it covers the area.
-fn feature_intersects(
-    store: &Store,
-    feature: &FeatureRow,
-    region: &Region,
-) -> Result<bool, StoreError> {
-    let rows = store.geometries(feature.id)?;
+fn feature_intersects(feature: &FeatureRow, geometry: &FeatureGeometry, region: &Region) -> bool {
+    let Some(rows) = geometry.get(&feature.id) else {
+        return false;
+    };
     if rows.is_empty() {
-        return Ok(false);
+        return false;
     }
     let is_area = feature.geom_type.as_deref() == Some("Polygon");
     let mut rings: Vec<Vec<Point>> = Vec::new();
-    for (_, _role, coords) in &rows {
+    for (_, _role, coords) in rows {
         let path = parse_coords(coords);
         if path.is_empty() {
             continue;
         }
         // A path vertex inside the region is already an intersection.
         if path.iter().any(|p| point_in_region(*p, region)) {
-            return Ok(true);
+            return true;
         }
         rings.push(path);
     }
@@ -134,13 +138,13 @@ fn feature_intersects(
     for path in &rings {
         for pair in path.windows(2) {
             if segment_hits_region(pair[0], pair[1], region) {
-                return Ok(true);
+                return true;
             }
         }
         // Rings are usually closed, but do not rely on it.
         if let (Some(first), Some(last)) = (path.first(), path.last()) {
             if first != last && segment_hits_region(*last, *first, region) {
-                return Ok(true);
+                return true;
             }
         }
     }
@@ -162,11 +166,11 @@ fn feature_intersects(
                 })
                 .collect();
             if point_in_rings(anchor, &closed) {
-                return Ok(true);
+                return true;
             }
         }
     }
-    Ok(false)
+    false
 }
 
 fn region_anchor(region: &Region) -> Option<Point> {
