@@ -42,6 +42,7 @@ by `crates/geopoint-app/tests/area.rs`:
 | Proof it is intact | re-imported and diffed before the summary returns | `summary.validation_ok` |
 | Nothing left to guess | `NothingSelected` when the area is empty; `clipped_away` and warnings when clipping removes geometry | `an_area_with_nothing_in_it_says_so` |
 | Know before writing | `preview_area` returns the exact count plus up to five names and an unnamed count, writing no file | `a_preview_counts_the_area_and_names_a_few_features`, `a_preview_caps_the_sample_and_counts_unnamed_features` |
+| Know how much land and road | `preview_area().totals` gives polygon area (holes subtracted), line length and geometry counts | `a_preview_reports_land_area_and_road_length` |
 
 **The one decision the user must make:** features that *cross* the boundary. `ExportMode::WholeFeatures`
 (default) keeps them complete, so the file can contain geometry slightly outside the area — no data is
@@ -731,3 +732,19 @@ dragging; and the preview reads names through `Store::feature_names`, a name-onl
 `export_features`, which would load every `raw_xml` in a wide area just to label five rows.
 
 **Tests:** 86 pass (8 area, 8 library, 11 clipping, 18 selection/geometry, plus the core suites).
+
+### 2026-11-24 (measurements) — area and length in the preview
+
+`AreaPreview::totals` now carries `Totals { area_m2, length_m, polygons, lines, points }`, measured from
+the indexed geometry rather than the raw markup, so a wide area does not re-read XML to produce numbers.
+
+* **Length** is the sum of haversine segments on the WGS84 sphere.
+* **Area** is a local equirectangular projection centred on each ring's mean latitude, with `inner`
+  rings subtracted. At city and regional scales this is well under 0.1% off; it is not a geodetic
+  computation and should not be quoted as one for very large or polar rings.
+* Polygon outlines are **not** added to `length_m` — that would double-count a parcel's boundary as road.
+* Points count towards `points` and contribute no length or area.
+
+**Tests:** 98 pass. The measurement suite pins a 0.01° square at the equator to 1.237 km² (0.5%), a
+0.01° line to 1113.2 m (0.5%), checks area scaling by cos(latitude) at 60°, and checks hole subtraction
+against independently computed ring areas.

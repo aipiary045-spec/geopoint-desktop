@@ -1,0 +1,118 @@
+//! Area and length totals for a set of features.
+//!
+//! These are display figures, not survey figures. Length uses the haversine
+//! formula on the WGS84 sphere; area uses a local equirectangular projection
+//! centred on each ring's mean latitude, which is well under 0.1% off at city
+//! and regional scales and degrades only for very large or polar rings.
+//!
+//! Both are documented so nobody mistakes them for a geodetic computation.
+
+use crate::search::{parse_coords, Point};
+
+const EARTH_RADIUS_M: f64 = 6_371_008.8;
+const METERS_PER_DEGREE_LAT: f64 = 111_132.0;
+
+/// Totals over the features an area selects.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Totals {
+    /// Polygon area with holes subtracted, in square metres.
+    pub area_m2: f64,
+    /// Line length in metres. Polygon outlines are **not** added to this.
+    pub length_m: f64,
+    /// Features containing at least one polygon.
+    pub polygons: usize,
+    /// Features containing at least one line.
+    pub lines: usize,
+    /// Features containing at least one point.
+    pub points: usize,
+}
+
+impl Totals {
+    pub fn add(&mut self, other: Totals) {
+        self.area_m2 += other.area_m2;
+        self.length_m += other.length_m;
+        self.polygons += other.polygons;
+        self.lines += other.lines;
+        self.points += other.points;
+    }
+
+    /// True when the selection has no measurable geometry at all.
+    pub fn is_empty(&self) -> bool {
+        self.polygons == 0 && self.lines == 0 && self.points == 0
+    }
+}
+
+/// Measure one feature from its stored geometry parts.
+///
+/// Parts are `(part index, role, coordinates text)` as the index stores them:
+/// `outer` and `inner` are polygon rings, anything else is a path — one vertex
+/// means a point, more means a line.
+pub fn measure_feature(parts: &[(i64, String, String)]) -> Totals {
+    let mut totals = Totals::default();
+    let mut has_polygon = false;
+    let mut has_line = false;
+    let mut has_point = false;
+
+    for (_, role, coords) in parts {
+        let points = parse_coords(coords);
+        match role.as_str() {
+            "outer" => {
+                totals.area_m2 += ring_area(&points);
+                has_polygon = true;
+            }
+            "inner" => {
+                totals.area_m2 -= ring_area(&points);
+                has_polygon = true;
+            }
+            _ => match points.len() {
+                0 => {}
+                1 => has_point = true,
+                _ => {
+                    totals.length_m += path_length(&points);
+                    has_line = true;
+                }
+            },
+        }
+    }
+
+    totals.polygons = usize::from(has_polygon);
+    totals.lines = usize::from(has_line);
+    totals.points = usize::from(has_point);
+    totals
+}
+
+/// Ring area in square metres, absolute value, holes handled by the caller.
+pub fn ring_area(ring: &[Point]) -> f64 {
+    if ring.len() < 3 {
+        return 0.0;
+    }
+    let lat0 = ring.iter().map(|p| p.lat).sum::<f64>() / ring.len() as f64;
+    let lon0 = ring.iter().map(|p| p.lon).sum::<f64>() / ring.len() as f64;
+    let mx = METERS_PER_DEGREE_LAT * lat0.to_radians().cos();
+    let my = METERS_PER_DEGREE_LAT;
+
+    let mut sum = 0.0;
+    for i in 0..ring.len() {
+        let a = ring[i];
+        let b = ring[(i + 1) % ring.len()];
+        let ax = (a.lon - lon0) * mx;
+        let ay = (a.lat - lat0) * my;
+        let bx = (b.lon - lon0) * mx;
+        let by = (b.lat - lat0) * my;
+        sum += ax * by - bx * ay;
+    }
+    (sum / 2.0).abs()
+}
+
+/// Path length in metres.
+pub fn path_length(path: &[Point]) -> f64 {
+    path.windows(2).map(|w| haversine(w[0], w[1])).sum()
+}
+
+fn haversine(a: Point, b: Point) -> f64 {
+    let (lat1, lat2) = (a.lat.to_radians(), b.lat.to_radians());
+    let dlat = lat2 - lat1;
+    let dlon = (b.lon - a.lon).to_radians();
+    let h = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * h.sqrt().clamp(-1.0, 1.0).asin()
+}

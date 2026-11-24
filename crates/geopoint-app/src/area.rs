@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use geopoint_core::clip::{ClipError, ClipRegion};
+use geopoint_core::measure::{measure_feature, Totals};
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::DatasetId;
 
@@ -47,7 +48,7 @@ pub struct AreaExport {
 ///
 /// This is what the map shows while the user drags a radius: it answers
 /// "how much would this export?" without writing a file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AreaPreview {
     /// Exact number of features the area selects.
     pub count: usize,
@@ -55,6 +56,8 @@ pub struct AreaPreview {
     pub sample: Vec<String>,
     /// Selected features that have no name; counted, but not sampled.
     pub unnamed: usize,
+    /// Land area and road length in the selection, plus geometry counts.
+    pub totals: Totals,
 }
 
 /// How many names a preview returns.
@@ -130,6 +133,7 @@ impl Library {
                 count: 0,
                 sample: Vec::new(),
                 unnamed: 0,
+                totals: Totals::default(),
             });
         }
 
@@ -143,10 +147,21 @@ impl Library {
         }
         names.sort();
         names.truncate(PREVIEW_SAMPLE);
+
+        // Measure from the indexed geometry, not the raw markup: a preview must
+        // stay cheap even when the area holds most of the dataset.
+        let mut geometry = self.store.geometries_for(&ids)?;
+        let mut totals = Totals::default();
+        for id in &ids {
+            let parts = geometry.remove(id).unwrap_or_default();
+            totals.add(measure_feature(&parts));
+        }
+
         Ok(AreaPreview {
             count: ids.len(),
             sample: names,
             unnamed,
+            totals,
         })
     }
 }

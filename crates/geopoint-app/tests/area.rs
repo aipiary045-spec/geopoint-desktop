@@ -267,6 +267,12 @@ fn a_preview_counts_the_area_and_names_a_few_features() {
     assert_eq!(preview.count, 1);
     assert_eq!(preview.sample, vec!["Near & shed".to_string()]);
     assert_eq!(preview.unnamed, 0);
+    // The only feature in range is a point, so there is no land or road yet.
+    assert_eq!(preview.totals.points, 1);
+    assert_eq!(preview.totals.polygons, 0);
+    assert_eq!(preview.totals.lines, 0);
+    assert_eq!(preview.totals.area_m2, 0.0);
+    assert_eq!(preview.totals.length_m, 0.0);
 
     // A preview must not write anything.
     let exports = root.join("exports");
@@ -356,4 +362,90 @@ fn a_preview_caps_the_sample_and_counts_unnamed_features() {
         "sample is capped and sorted"
     );
     assert_eq!(preview.unnamed, 1);
+}
+
+const SHAPES_KML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Shapes</name>
+    <Folder><name>Parcels</name>
+      <Placemark><name>Square parcel</name>
+        <Polygon><outerBoundaryIs><LinearRing><coordinates>
+          0,0 0.01,0 0.01,0.01 0,0.01 0,0
+        </coordinates></LinearRing></outerBoundaryIs></Polygon>
+      </Placemark>
+      <Placemark><name>Access road</name>
+        <LineString><coordinates>0,0 0.01,0</coordinates></LineString>
+      </Placemark>
+      <Placemark><name>Gate</name><Point><coordinates>0.005,0.005,0</coordinates></Point></Placemark>
+      <Placemark><name>Far parcel</name>
+        <Polygon><outerBoundaryIs><LinearRing><coordinates>
+          5,5 5.01,5 5.01,5.01 5,5.01 5,5
+        </coordinates></LinearRing></outerBoundaryIs></Polygon>
+      </Placemark>
+    </Folder>
+  </Document>
+</kml>
+"##;
+
+#[test]
+fn a_preview_reports_land_area_and_road_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("shapes.kmz");
+    make_kmz_with(&src, SHAPES_KML);
+    let root = dir.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, None).unwrap();
+
+    let preview = lib
+        .preview_area(
+            imported.dataset_id,
+            &Area::Circle(Circle {
+                lon: 0.005,
+                lat: 0.005,
+                radius_m: 2000.0,
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(
+        preview.count, 3,
+        "square, road and gate; not the far parcel"
+    );
+    assert_eq!(preview.totals.polygons, 1);
+    assert_eq!(preview.totals.lines, 1);
+    assert_eq!(preview.totals.points, 1);
+
+    // 0.01 degrees square at the equator is about 1.237 km²; the road is
+    // about 1113 m. The measurement is a local approximation, so allow 0.5%.
+    let area_error = (preview.totals.area_m2 - 1_237_000.0).abs() / 1_237_000.0;
+    assert!(area_error < 0.005, "area {:.0} m²", preview.totals.area_m2);
+    let length_error = (preview.totals.length_m - 1113.2).abs() / 1113.2;
+    assert!(
+        length_error < 0.005,
+        "length {:.0} m",
+        preview.totals.length_m
+    );
+}
+
+#[test]
+fn an_empty_preview_reports_no_land_or_road() {
+    let (dir, src) = setup();
+    let root = dir.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, None).unwrap();
+
+    let preview = lib
+        .preview_area(
+            imported.dataset_id,
+            &Area::Circle(Circle {
+                lon: 40.0,
+                lat: 40.0,
+                radius_m: 500.0,
+            }),
+        )
+        .unwrap();
+    assert_eq!(preview.totals.area_m2, 0.0);
+    assert_eq!(preview.totals.length_m, 0.0);
+    assert!(preview.totals.is_empty());
 }
