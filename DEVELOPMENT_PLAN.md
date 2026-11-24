@@ -893,3 +893,41 @@ Honest edges: `matched` counts bbox overlaps, so it can exceed what is actually 
 of the viewport; it counts features with geometry, not features or parts drawn; the note says "features
 in view" which is slightly generous. There is still no way to page past the cap, and no density grid at
 continent scale, so zooming out to a whole country shows a sample plus the warning.
+
+### 2026-11-24 (search) — find a place by name, then put the area around it
+
+The map could show where things are but not answer "where is Marston Vale?". The index gained an FTS5
+table (`feature_fts`, external content over `feature.name`/`feature.description`, schema **v5**), a
+one-statement build at the end of import, and `Store::search_features`, which returns name, folder path
+and centroid, best match first, with every token treated as a prefix. The UI has a "Find a place" box
+with a 200 ms debounce; clicking a hit switches to radius mode, re-centres the circle on it and flies
+there at zoom 14.
+
+Query safety: tokens are quoted, tokens shorter than two characters are dropped, at most eight are used
+and `*` is stripped — so `"`, `*`, `AND`, `NEAR(` and `a -b` are treated as text rather than FTS syntax.
+An empty query returns nothing instead of the whole dataset. Opening a v4 library runs
+`INSERT INTO feature_fts(feature_fts) VALUES('rebuild')`, so nobody re-imports to gain search.
+
+**Measured on the 100k fixture** (`/tmp/f100k.kmz`, names "Feature N"):
+
+| Step | Before | After |
+| --- | --- | --- |
+| import | 6.2–6.8 s | **6.63 s** (6 627 ms), 71 MB peak, 147.6 MB db |
+| search "feat" (matches all 100k, top 20) | — | 131 ms avg, 150 ms p95 |
+| search "marston" (no matches) | — | 0.14 ms avg |
+
+The first attempt inserted one FTS row per feature during streaming ingest and cost **9.18 s** (+2.4 s).
+Replacing it with a single `INSERT ... SELECT` per dataset brought import back into its old band; the
+FTS index adds **0.6 MB** to a 147 MB database. A pathological query that matches every feature is the
+slow case at ~130 ms because `bm25` ranks all of them; typical selective queries are sub-millisecond.
+
+Verification: `cargo test --workspace` **120 passed**, including 7 new in
+`crates/geopoint-core/tests/text_search.rs` (prefix while typing, case-insensitivity, description hits,
+punctuation/operator input, folder + coordinates on hits, limit and per-dataset isolation, v4 rebuild on
+open); clippy `-D warnings` and `fmt --check` clean; `npm run build` passes; shell type-checks for
+`x86_64-pc-windows-gnu`. The search box and the fly-to behaviour have **not been run** — no window here.
+
+Edges: prefix matching means a query matches words starting with it, not inside them; results are
+features only, not folder names; there is no hit highlighting on the map yet, and no keyboard
+navigation of the result list. Deleting a dataset would leave FTS rows behind, because the external
+content table has no delete trigger yet.

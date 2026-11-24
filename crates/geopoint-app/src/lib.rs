@@ -29,7 +29,9 @@ use geopoint_core::ingest::{ingest, IngestError};
 use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::measure::Totals;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
-use geopoint_core::store::{DatasetId, FeatureId, MapPoint, MapShapes, Store, StoreError};
+use geopoint_core::store::{
+    DatasetId, FeatureId, MapPoint, MapShapes, SearchHit, Store, StoreError,
+};
 use geopoint_core::validate::{
     validate_clipped_export, validate_dataset_export, DatasetValidationError,
 };
@@ -211,6 +213,16 @@ impl Library {
             });
         }
         Ok(out)
+    }
+
+    /// Search this dataset's feature names and descriptions.
+    pub fn search(
+        &self,
+        dataset_id: DatasetId,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, LibraryError> {
+        Ok(self.store.search_features(dataset_id, query, limit)?)
     }
 
     /// Drawable geometry inside a viewport, simplified and bounded.

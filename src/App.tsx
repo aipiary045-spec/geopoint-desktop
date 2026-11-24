@@ -13,8 +13,10 @@ import {
   importKmz,
   isDesktop,
   listDatasets,
+  SearchHit,
   mapShapes,
   previewArea,
+  searchFeatures,
 } from "./api";
 
 type Mode = "circle" | "draw";
@@ -63,6 +65,8 @@ export default function App() {
   const [clip, setClip] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<SearchHit[]>([]);
   const [viewInfo, setViewInfo] = useState<{
     matched: number;
     returned: number;
@@ -252,6 +256,31 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, areaReady, mode, center, radius, ring]);
 
+  // Names are searched as you type, with a short pause so a 100k index is not
+  // queried once per keystroke.
+  useEffect(() => {
+    if (selected === null || !isDesktop || query.trim().length < 2) {
+      setHits([]);
+      return;
+    }
+    const id = selected;
+    const timer = window.setTimeout(async () => {
+      try {
+        setHits(await searchFeatures(id, query, 20));
+      } catch (e) {
+        setStatus(e instanceof Error ? e.message : String(e));
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [selected, query]);
+
+  const goToHit = (hit: SearchHit) => {
+    if (hit.lon === null || hit.lat === null) return;
+    setMode("circle");
+    setCenter([hit.lon, hit.lat]);
+    map.current?.flyTo({ center: [hit.lon, hit.lat], zoom: 14, duration: 600 });
+  };
+
   const refreshDatasets = async () => {
     if (!isDesktop) return;
     try {
@@ -332,6 +361,32 @@ export default function App() {
         <button className="primary" onClick={onImport} disabled={!isDesktop || busy !== null}>
           Import KMZ…
         </button>
+
+        <section>
+          <h2>Find a place</h2>
+          <input
+            type="search"
+            placeholder="Name or description…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            disabled={selected === null}
+          />
+          {query.trim().length >= 2 && hits.length === 0 && (
+            <p className="hint">No matching features in this dataset.</p>
+          )}
+          {hits.length > 0 && (
+            <ul className="hits">
+              {hits.map((hit) => (
+                <li key={hit.id}>
+                  <button className="hit" onClick={() => goToHit(hit)}>
+                    <strong>{hit.name ?? "(no name)"}</strong>
+                    {hit.folder && <span>{hit.folder}</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         {datasets.length > 0 && (
           <section>

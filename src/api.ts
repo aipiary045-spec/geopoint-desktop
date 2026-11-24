@@ -62,6 +62,14 @@ export type FeatureCollection = {
   features: unknown[];
 };
 
+export interface SearchHit {
+  id: number;
+  name: string | null;
+  folder: string | null;
+  lon: number | null;
+  lat: number | null;
+}
+
 export interface MapView {
   collection: FeatureCollection;
   matched: number;
@@ -115,6 +123,15 @@ export async function exportArea(
     clip,
     output: path,
   });
+}
+
+export async function searchFeatures(
+  datasetId: number,
+  query: string,
+  limit: number,
+): Promise<SearchHit[]> {
+  guard();
+  return invoke<SearchHit[]>("search_features", { datasetId, query, limit });
 }
 
 export async function mapShapes(

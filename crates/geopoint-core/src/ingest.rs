@@ -620,6 +620,8 @@ fn ingest_text(text: &str, store: &mut Store, name: &str) -> Result<IngestReport
     let ns: Vec<String> = namespaces.iter().map(|(p, u)| format!("{p}={u}")).collect();
     store.set_namespaces(dataset_id, &ns.join("\n"))?;
     store.set_feature_count(dataset_id, report.features as i64)?;
+    // Names become searchable once the dataset is complete, in one pass.
+    store.index_dataset_text(dataset_id)?;
     let mut unsupported: Vec<(String, i64)> = unsupported.into_iter().collect();
     unsupported.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     if !unsupported.is_empty() {

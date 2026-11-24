@@ -105,6 +105,15 @@ struct ExportDto {
     length_m: f64,
 }
 
+#[derive(Serialize)]
+struct SearchHitDto {
+    id: i64,
+    name: Option<String>,
+    folder: Option<String>,
+    lon: Option<f64>,
+    lat: Option<f64>,
+}
+
 /// One viewport answer, with the count so the UI can admit truncation.
 #[derive(Serialize)]
 struct MapViewDto {
@@ -211,6 +220,27 @@ fn export_area(
 }
 
 #[tauri::command]
+fn search_features(
+    state: State<'_, AppState>,
+    dataset_id: i64,
+    query: String,
+    limit: usize,
+) -> Result<Vec<SearchHitDto>, String> {
+    let lib = state.library.lock().map_err(err)?;
+    let hits = lib.search(dataset_id, &query, limit).map_err(err)?;
+    Ok(hits
+        .into_iter()
+        .map(|h| SearchHitDto {
+            id: h.id,
+            name: h.name,
+            folder: h.folder,
+            lon: h.lon,
+            lat: h.lat,
+        })
+        .collect())
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn map_shapes(
     state: State<'_, AppState>,
@@ -280,7 +310,8 @@ pub fn run() {
             list_datasets,
             preview_area,
             export_area,
-            map_shapes
+            map_shapes,
+            search_features
         ])
         .run(tauri::generate_context!())
         .expect("error while running GeoPoint");
