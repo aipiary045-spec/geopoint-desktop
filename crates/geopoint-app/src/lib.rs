@@ -22,6 +22,7 @@ pub mod crash;
 pub mod prefs;
 pub mod report;
 pub mod view;
+pub mod windows;
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};

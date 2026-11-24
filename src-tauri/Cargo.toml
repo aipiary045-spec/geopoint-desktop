@@ -20,6 +20,15 @@ serde_json = "1"
 geopoint-app = { path = "../crates/geopoint-app" }
 geopoint-core = { path = "../crates/geopoint-core" }
 
+# ShellExecuteW, so a file is opened by association without a shell re-parsing
+# the path. Only the Windows shell needs it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 [profile.release]
 codegen-units = 1
 lto = true

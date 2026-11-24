@@ -1232,9 +1232,15 @@ Six gaps between "the core works" and "this feels finished", all in the shell:
   a saved area is the user's work while the index is derived; a missing or damaged file loads as
   defaults instead of failing the start. Saved areas reopen with their dataset and shape.
 * **Show me the file.** `reveal_file` selects the export in Explorer and `open_file` hands it to
-  whatever `.kmz` is associated with (Google Earth, when installed). Both use `explorer.exe` and
-  `cmd /C start` directly, so no new plugin or dependency; a missing file is an error, not a silent
-  no-op.
+  whatever `.kmz` is associated with (Google Earth, when installed). A missing file is an error, not
+  a silent no-op. The first version went through `cmd /C start` and passed `/select,<path>` as a
+  `Command` argument; both were wrong for real paths. `cmd` re-parses `&`, `%` and `^`, and Rust's
+  argument quoting follows the CRT rules, which `explorer.exe` does not use — so `C:\a & b\x.kmz`
+  could fail and a path with a space got quotes as literal characters. Opening now calls
+  `ShellExecuteW` directly (`windows-sys`, Windows-only dependency), so no shell parses anything;
+  revealing spawns Explorer with one verbatim, quoted argument via `raw_arg`. The quoting is built in
+  `geopoint_app::windows` and unit-tested against `&`, `,`, `%`, spaces and unicode; the Syscall
+  itself cannot be exercised here.
 * **Offline base map.** The style now carries a generated 10° graticule and a background layer.
   Switching base map toggles layer visibility only, so the data, the drawn area and the selection
   survive the switch. No tiles are requested in offline mode.

@@ -603,6 +603,12 @@ fn set_storage_root(
 }
 
 /// Show the export in its folder, with the file selected.
+///
+/// Explorer is spawned directly (no shell), and the argument is written to the
+/// command line verbatim with `raw_arg`: `arg` would apply CRT quoting rules
+/// that Explorer does not use. A path holding `&`, `,`, `%` or spaces is then
+/// just a path. The quoting itself is built and tested in
+/// `geopoint_app::windows`.
 #[tauri::command]
 fn reveal_file(path: String) -> Result<(), String> {
     let file = PathBuf::from(&path);
@@ -611,13 +617,14 @@ fn reveal_file(path: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         // explorer.exe reports exit code 1 even when it succeeds, so only the
         // spawn itself counts as a failure.
         std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", file.display()))
+            .raw_arg(geopoint_app::windows::reveal_argument(&file))
             .spawn()
-            .map_err(err)?;
-        Ok(())
+            .map(|_| ())
+            .map_err(|e| format!("could not start Explorer: {e}"))
     }
     #[cfg(not(windows))]
     {
@@ -628,6 +635,10 @@ fn reveal_file(path: String) -> Result<(), String> {
 
 /// Open a file with whatever Windows has associated with it. For an exported
 /// `.kmz` with Google Earth installed, that is Google Earth.
+///
+/// This goes through `ShellExecuteW`, not `cmd /C start`: no shell is involved,
+/// so nothing re-parses the path, and the file is handed over as one wide
+/// string exactly as Windows stores it.
 #[tauri::command]
 fn open_file(path: String) -> Result<(), String> {
     let file = PathBuf::from(&path);
@@ -636,14 +647,33 @@ fn open_file(path: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        // `start` needs its own empty first argument: the window title.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .spawn()
-            .map_err(err)?;
-        Ok(())
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+            value.encode_wide().chain(std::iter::once(0)).collect()
+        }
+
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let file_wide = wide(file.as_os_str());
+        // SAFETY: both strings are NUL-terminated and outlive the call; no
+        // window handle, parameter string or working directory is passed; the
+        // return value is interpreted as a status code, never dereferenced.
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file_wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        match geopoint_app::windows::open_result_text(result as isize) {
+            None => Ok(()),
+            Some(message) => Err(message),
+        }
     }
     #[cfg(not(windows))]
     {
