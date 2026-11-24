@@ -1,0 +1,93 @@
+name: Windows build
+
+# A tag is the release act: build the exe on a real Windows toolchain and attach
+# the portable zip to the release for that tag. Nothing runs on a branch push,
+# so ordinary work cannot publish anything.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A release must not claim a version the exe does not carry.
+      - name: Check the tag matches the app version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match the app version $version — bump the version before tagging."
+          }
+          Write-Host "Tag ${{ github.ref_name }} matches app version $version"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install front-end dependencies
+        run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # The front end is embedded into the exe at compile time, so it has to be
+      # built before cargo runs. A plain `cargo build` (not `tauri build`) keeps
+      # this a portable folder rather than an installer.
+      - name: Build the front end
+        run: npm run build
+
+      - name: Build the app
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Assemble the portable folder
+        shell: pwsh
+        run: |
+          $out = "artifacts/GeoPoint-windows-x64"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "src-tauri/target/release/geopoint-desktop.exe" "$out/GeoPoint.exe"
+          # The MSVC target links the WebView2 loader statically, so the app does
+          # not need this DLL. It is copied when present so the folder also works
+          # on a machine that resolves the loader at run time.
+          $loader = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter "WebView2Loader.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($loader) { Copy-Item $loader.FullName $out }
+          Copy-Item "packaging/START-HERE.txt" $out
+          Get-ChildItem $out | Format-Table Name, Length
+          Compress-Archive -Path $out -DestinationPath "artifacts/GeoPoint-windows-x64.zip" -Force
+          Get-FileHash "artifacts/GeoPoint-windows-x64.zip" -Algorithm SHA256 | Format-List
+
+      - name: Attach the zip to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: GeoPoint ${{ github.ref_name }} — Windows-native build
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: artifacts/GeoPoint-windows-x64.zip
+          body: |
+            Built by GitHub Actions on a `windows-latest` runner with the stable
+            MSVC toolchain, from tag `${{ github.ref_name }}`. Unlike v0.1.0 this
+            exe was not cross-compiled from Linux.
+
+            **What's inside:** `GeoPoint.exe`, `WebView2Loader.dll` when the runner
+            provides it, and `START-HERE.txt`. Unzip the folder and run the exe —
+            no installer, no admin rights.
+
+            **What it does:** imports a KMZ or KML from disk, shows it on a map,
+            lets you pick an area (radius or traced outline), previews the feature
+            count, land area and line length, and exports a standalone KMZ that is
+            re-imported and diffed before success is reported. The original file is
+            never modified, and nothing leaves the computer.
+
+            **Also in this build:** click a placemark to inspect it, saved areas and
+            a restored session, an offline grid base map, "show in folder" / "open
+            in Google Earth", and CSV plus a printable HTML summary of the area.
+
+            **Still unverified:** this build has not been launched on a machine yet,
+            so a first-run problem is possible. There is no installer and no code
+            signing (SmartScreen will warn — More info → Run anyway), and real
+            100–500 MB KMZ files have not been timed on Windows.

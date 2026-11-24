@@ -87,19 +87,8 @@ cargo build --release --target "$TARGET" --manifest-path "$ROOT/src-tauri/Cargo.
 mkdir -p "$OUT"
 cp "$ROOT/src-tauri/target/$TARGET/release/geopoint-desktop.exe" "$OUT/GeoPoint.exe"
 cp "$(ls -d "$HOME"/.cargo/registry/src/*/webview2-com-sys-*/ | head -1)x64/WebView2Loader.dll" "$OUT/"
-cat >"$OUT/START-HERE.txt" <<'TXT'
-GeoPoint — portable Windows build (64-bit, unsigned)
-
-1. Keep GeoPoint.exe and WebView2Loader.dll in the same folder.
-2. Double-click GeoPoint.exe.
-   Windows SmartScreen will warn because this build is not code-signed:
-   More info -> Run anyway.
-3. Requires the Microsoft Edge WebView2 runtime. Windows 11 has it; on
-   Windows 10 install it once from Microsoft if the window stays blank.
-
-This is a test build. The original KMZ you import is never modified: it is
-copied into the app's own library folder and kept as the source of truth.
-TXT
+# One copy of the run instructions, shared with the Windows CI build.
+cp "$ROOT/packaging/START-HERE.txt" "$OUT/START-HERE.txt"
 
 python3 - "$OUT" "$ROOT/artifacts/GeoPoint-windows-x64.zip" <<'PY'
 import pathlib, sys, zipfile

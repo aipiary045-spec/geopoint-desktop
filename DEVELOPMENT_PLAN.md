@@ -1265,3 +1265,21 @@ portable zip.
 **Not verified:** nothing here has been seen in a window. The inspector, the saved-area list, the
 offline grid, the single-instance dialog, Explorer integration and the installer are all unexercised
 on Windows; the browser demo covers the map, preview and search only.
+
+### 2026-11-24 (CI) — the release is built on Windows, not cross-compiled
+
+`scripts/build-windows.sh` proved the code links for `x86_64-pc-windows-gnu`; it never proved
+the exe runs, because this VM has no Windows. `.github/workflows/windows-build.yml` closes that gap:
+pushing a `v*` tag builds on `windows-latest` with the stable MSVC toolchain, packages
+`GeoPoint.exe` + `packaging/START-HERE.txt` (+ `WebView2Loader.dll` when the runner has one) into
+`GeoPoint-windows-x64.zip`, and attaches it to the release for that tag.
+
+* The first step fails the build when the tag and `package.json` disagree, so a release cannot claim
+  a version the exe does not carry.
+* `packaging/START-HERE.txt` is now the single copy of the run instructions; the Linux script copies
+  the same file instead of generating its own.
+* It builds the front end before cargo (Vite output is embedded at compile time) and uses a plain
+  `cargo build --release`, not `tauri build`, so the artefact stays a portable folder with no
+  installer.
+* Not done there: `cargo test`, clippy, or an installer. The workflow proves the exe compiles and
+  links on Windows; only a run proves it starts.

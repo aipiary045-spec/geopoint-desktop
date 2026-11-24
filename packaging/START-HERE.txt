@@ -1,0 +1,10 @@
+GeoPoint — portable Windows build (64-bit, unsigned)
+
+1. Keep the files in this folder together, then double-click GeoPoint.exe.
+2. Windows SmartScreen will warn because this build is not code-signed:
+   More info -> Run anyway.
+3. Requires the Microsoft Edge WebView2 runtime. Windows 11 has it; on
+   Windows 10 install it once from Microsoft if the window stays blank.
+
+This is a test build. The original KMZ you import is never modified: it is
+copied into the app's own library folder and kept as the source of truth.
