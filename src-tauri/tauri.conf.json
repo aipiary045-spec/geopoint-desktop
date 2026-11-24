@@ -29,6 +29,18 @@
       "msi",
       "nsis"
     ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "languages": [
+          "English"
+        ]
+      }
+    },
     "icon": [
       "icons/icon.ico",
       "icons/icon.png"

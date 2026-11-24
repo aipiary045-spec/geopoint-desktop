@@ -120,6 +120,8 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("dataset {0} does not exist")]
     DatasetMissing(DatasetId),
+    #[error("feature {0} does not exist")]
+    FeatureMissing(FeatureId),
 }
 
 /// One row of the feature table, as returned by spatial queries.
@@ -129,6 +131,49 @@ pub struct FeatureRow {
     pub name: Option<String>,
     pub geom_type: Option<String>,
     pub bbox: Option<(f64, f64, f64, f64)>,
+}
+
+/// How much original markup the inspector loads.
+///
+/// A MultiGeometry with a hundred thousand coordinates is not worth showing
+/// whole, and returning it would make one click cost megabytes over IPC.
+pub const DETAIL_XML_LIMIT: i64 = 20_000;
+
+/// Everything the inspector shows about one placemark.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeatureDetail {
+    pub id: FeatureId,
+    pub dataset_id: DatasetId,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub geom_type: Option<String>,
+    pub folder_path: Option<String>,
+    pub source_id: Option<String>,
+    pub bbox: Option<(f64, f64, f64, f64)>,
+    pub centroid: Option<(f64, f64)>,
+    pub time_begin: Option<String>,
+    pub time_end: Option<String>,
+    pub area_m2: f64,
+    pub length_m: f64,
+    pub attributes: Vec<(String, String)>,
+    /// Original `<Placemark>` markup, capped at [`DETAIL_XML_LIMIT`] bytes.
+    pub raw_xml: Option<String>,
+    pub raw_xml_truncated: bool,
+}
+
+/// One row of the tabular export.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportRow {
+    pub id: FeatureId,
+    pub name: Option<String>,
+    pub folder: Option<String>,
+    pub geom_type: Option<String>,
+    pub lon: Option<f64>,
+    pub lat: Option<f64>,
+    pub area_m2: f64,
+    pub length_m: f64,
+    pub description: Option<String>,
+    pub attributes: Vec<(String, String)>,
 }
 
 pub struct Store {
@@ -1025,6 +1070,137 @@ impl Store {
             params![feature_id],
             |r| r.get(0),
         )?)
+    }
+
+    /// Everything the inspector shows about one placemark, in one round trip.
+    ///
+    /// The stored markup is capped rather than returned whole: a click must
+    /// stay cheap even on a feature with tens of thousands of coordinates.
+    pub fn feature_detail(&self, feature_id: FeatureId) -> Result<FeatureDetail, StoreError> {
+        let limit = DETAIL_XML_LIMIT;
+        let detail = self
+            .conn
+            .query_row(
+                "SELECT f.id, f.dataset_id, f.name, f.description, f.geom_type, fo.path,
+                        f.source_id, f.min_lon, f.min_lat, f.max_lon, f.max_lat,
+                        f.centroid_lon, f.centroid_lat, f.time_begin, f.time_end,
+                        f.area_m2, f.length_m, substr(f.raw_xml, 1, ?2),
+                        CASE WHEN f.raw_xml IS NULL THEN 0
+                             WHEN length(f.raw_xml) > ?2 THEN 1 ELSE 0 END
+                 FROM feature f LEFT JOIN folder fo ON fo.id = f.folder_id
+                 WHERE f.id = ?1",
+                params![feature_id, limit],
+                |r| {
+                    let min_lon: Option<f64> = r.get(7)?;
+                    let min_lat: Option<f64> = r.get(8)?;
+                    let max_lon: Option<f64> = r.get(9)?;
+                    let max_lat: Option<f64> = r.get(10)?;
+                    let lon: Option<f64> = r.get(11)?;
+                    let lat: Option<f64> = r.get(12)?;
+                    Ok(FeatureDetail {
+                        id: r.get(0)?,
+                        dataset_id: r.get(1)?,
+                        name: r.get(2)?,
+                        description: r.get(3)?,
+                        geom_type: r.get(4)?,
+                        folder_path: r.get(5)?,
+                        source_id: r.get(6)?,
+                        bbox: match (min_lon, min_lat, max_lon, max_lat) {
+                            (Some(w), Some(s), Some(e), Some(n)) => Some((w, s, e, n)),
+                            _ => None,
+                        },
+                        centroid: match (lon, lat) {
+                            (Some(x), Some(y)) => Some((x, y)),
+                            _ => None,
+                        },
+                        time_begin: r.get(13)?,
+                        time_end: r.get(14)?,
+                        area_m2: r.get(15)?,
+                        length_m: r.get(16)?,
+                        attributes: Vec::new(),
+                        raw_xml: r.get(17)?,
+                        raw_xml_truncated: r.get::<_, i64>(18)? != 0,
+                    })
+                },
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => StoreError::FeatureMissing(feature_id),
+                other => StoreError::Db(other),
+            })?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT key, IFNULL(value, '') FROM attribute WHERE feature_id = ?1 ORDER BY key",
+        )?;
+        let rows = stmt.query_map(params![feature_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut detail = detail;
+        for row in rows {
+            detail.attributes.push(row?);
+        }
+        Ok(detail)
+    }
+
+    /// Rows for the tabular export, in document order.
+    ///
+    /// Ids are chunked because SQLite caps how many parameters one statement
+    /// may bind; 400 keeps the statement small without making the export slow.
+    pub fn report_rows(&self, ids: &[FeatureId]) -> Result<Vec<ReportRow>, StoreError> {
+        let mut out: Vec<ReportRow> = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(400) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT f.id, f.name, fo.path, f.geom_type, f.centroid_lon, f.centroid_lat,
+                        f.area_m2, f.length_m, f.description
+                 FROM feature f LEFT JOIN folder fo ON fo.id = f.folder_id
+                 WHERE f.id IN ({marks})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok(ReportRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    folder: r.get(2)?,
+                    geom_type: r.get(3)?,
+                    lon: r.get(4)?,
+                    lat: r.get(5)?,
+                    area_m2: r.get(6)?,
+                    length_m: r.get(7)?,
+                    description: r.get(8)?,
+                    attributes: Vec::new(),
+                })
+            })?;
+            let start = out.len();
+            for row in rows {
+                out.push(row?);
+            }
+
+            let attr_sql = format!(
+                "SELECT feature_id, key, IFNULL(value, '') FROM attribute
+                 WHERE feature_id IN ({marks}) ORDER BY feature_id, key"
+            );
+            let mut attrs = self.conn.prepare(&attr_sql)?;
+            let rows = attrs.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut by_feature: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+            for row in rows {
+                let (feature_id, key, value) = row?;
+                by_feature.entry(feature_id).or_default().push((key, value));
+            }
+            for row in out[start..].iter_mut() {
+                if let Some(attrs) = by_feature.remove(&row.id) {
+                    row.attributes = attrs;
+                }
+            }
+        }
+        // A selection arrives in arbitrary order; document order is id order.
+        out.sort_by_key(|r| r.id);
+        Ok(out)
     }
 
     pub fn folder_path_for(&self, feature_id: FeatureId) -> Result<Option<String>, StoreError> {

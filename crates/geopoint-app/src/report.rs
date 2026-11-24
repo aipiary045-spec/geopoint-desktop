@@ -1,0 +1,348 @@
+//! Tabular and printable companions to the KMZ export.
+//!
+//! A KMZ is the data. Someone reviewing an export usually also wants the same
+//! selection as a table they can sort, and a one-page summary they can send on.
+//! Both are written from the index, so they report what the selection contains
+//! without re-reading the archive, and both say only what GeoPoint measured.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use geopoint_core::measure::Totals;
+use geopoint_core::store::DatasetId;
+
+use crate::area::Area;
+use crate::{write_atomic, Library, LibraryError};
+
+#[derive(Debug, Clone)]
+pub struct CsvReport {
+    pub output: PathBuf,
+    pub rows: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SummaryReport {
+    pub output: PathBuf,
+    pub features: usize,
+    pub totals: Totals,
+}
+
+/// A description long enough for a report row, short enough for one cell.
+const DESCRIPTION_LIMIT: usize = 2_000;
+
+impl Library {
+    /// Write the area's features as a CSV table.
+    ///
+    /// Columns are fixed rather than one per `ExtendedData` key: a KMZ can have
+    /// a different key on every placemark, and a table with ten thousand
+    /// near-empty columns is worse than a column holding `key=value` pairs.
+    pub fn export_area_csv(
+        &self,
+        dataset_id: DatasetId,
+        area: &Area,
+        output: &Path,
+    ) -> Result<CsvReport, LibraryError> {
+        let ids = self.select_area(dataset_id, area)?;
+        let rows = self.store().report_rows(&ids)?;
+        let mut text = String::with_capacity(rows.len() * 160 + 512);
+        // Excel needs the BOM to read UTF-8 without mangling names.
+        text.push('\u{feff}');
+        text.push_str(&csv_row(&[
+            "Name",
+            "Folder",
+            "Type",
+            "Longitude",
+            "Latitude",
+            "Area m2",
+            "Length m",
+            "Description",
+            "Attributes",
+        ]));
+        for row in &rows {
+            text.push_str(&csv_row(&[
+                &row.name.clone().unwrap_or_default(),
+                &row.folder.clone().unwrap_or_default(),
+                &row.geom_type.clone().unwrap_or_default(),
+                &row.lon.map(|v| format!("{v:.7}")).unwrap_or_default(),
+                &row.lat.map(|v| format!("{v:.7}")).unwrap_or_default(),
+                &format!("{:.2}", row.area_m2),
+                &format!("{:.1}", row.length_m),
+                &clip(
+                    &row.description.clone().unwrap_or_default(),
+                    DESCRIPTION_LIMIT,
+                ),
+                &row.attributes
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ]));
+        }
+        write_atomic(output, text.as_bytes())?;
+        Ok(CsvReport {
+            output: output.to_path_buf(),
+            rows: rows.len(),
+        })
+    }
+
+    /// Write a one-page HTML summary of the area's contents.
+    ///
+    /// HTML rather than PDF: every Windows machine can open and print it with
+    /// no dependency bundled into the app, and it stays selectable text.
+    pub fn export_area_summary(
+        &self,
+        dataset_id: DatasetId,
+        area: &Area,
+        output: &Path,
+    ) -> Result<SummaryReport, LibraryError> {
+        let ids = self.select_area(dataset_id, area)?;
+        let rows = self.store().report_rows(&ids)?;
+        let totals = self.store().totals_for(&ids)?;
+        let dataset = self.store().dataset_name(dataset_id)?;
+
+        let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
+        for row in &rows {
+            let key = row
+                .geom_type
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "no geometry".to_string());
+            *by_type.entry(key).or_insert(0) += 1;
+        }
+        let mut folders: BTreeMap<String, usize> = BTreeMap::new();
+        for row in &rows {
+            let key = row
+                .folder
+                .clone()
+                .filter(|f| !f.trim().is_empty())
+                .unwrap_or_else(|| "Top level".to_string());
+            *folders.entry(key).or_insert(0) += 1;
+        }
+        let mut folders: Vec<(String, usize)> = folders.into_iter().collect();
+        folders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        folders.truncate(15);
+
+        let mut html = String::with_capacity(4096);
+        html.push_str("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n");
+        html.push_str(&format!(
+            "<title>GeoPoint summary — {}</title>\n",
+            escape_html(&dataset)
+        ));
+        html.push_str(
+            "<style>body{font:14px/1.55 system-ui,Segoe UI,Roboto,sans-serif;color:#111;margin:40px;\
+             max-width:820px}h1{font-size:22px;margin:0 0 4px}h2{font-size:13px;text-transform:uppercase;\
+             letter-spacing:.1em;color:#666;margin:26px 0 6px}table{border-collapse:collapse;width:100%}\
+             td,th{border-bottom:1px solid #e5e7eb;padding:6px 8px;text-align:left}th{color:#666;\
+             font-weight:600;font-size:12px}td.n{text-align:right;font-variant-numeric:tabular-nums}\
+             .sub{color:#666;margin:0 0 22px}footer{margin-top:28px;color:#666;font-size:12px}</style>\n\
+             </head><body>\n",
+        );
+        html.push_str(&format!("<h1>{}</h1>\n", escape_html(&dataset)));
+        html.push_str(&format!(
+            "<p class=\"sub\">Area export summary · {}</p>\n",
+            utc_stamp()
+        ));
+
+        html.push_str("<h2>Selection</h2>\n<table>\n");
+        html.push_str(&row2("Area", &describe_area(area)));
+        html.push_str(&row2("Features", &rows.len().to_string()));
+        html.push_str(&row2("Dataset", &dataset));
+        html.push_str("</table>\n");
+
+        html.push_str("<h2>Contents</h2>\n<table>\n");
+        html.push_str("<tr><th>Geometry</th><th class=\"n\">Features</th></tr>\n");
+        for (kind, count) in &by_type {
+            html.push_str(&format!(
+                "<tr><td>{}</td><td class=\"n\">{}</td></tr>\n",
+                escape_html(kind),
+                count
+            ));
+        }
+        html.push_str("</table>\n");
+
+        html.push_str("<h2>Land and road</h2>\n<table>\n");
+        html.push_str(&row2("Polygon area", &format!("{:.2} m²", totals.area_m2)));
+        html.push_str(&row2("Line length", &format!("{:.1} m", totals.length_m)));
+        html.push_str(&row2(
+            "Polygons / lines / points",
+            &format!("{} / {} / {}", totals.polygons, totals.lines, totals.points),
+        ));
+        html.push_str("</table>\n");
+
+        if !folders.is_empty() {
+            html.push_str("<h2>Folders</h2>\n<table>\n");
+            html.push_str("<tr><th>Folder</th><th class=\"n\">Features</th></tr>\n");
+            for (folder, count) in &folders {
+                html.push_str(&format!(
+                    "<tr><td>{}</td><td class=\"n\">{}</td></tr>\n",
+                    escape_html(folder),
+                    count
+                ));
+            }
+            html.push_str("</table>\n");
+        }
+
+        html.push_str(
+            "<footer>Measured by GeoPoint from its index of the imported file. \
+             Areas use a local equirectangular projection and lengths use haversine \
+             segments, so both are good at city and regional scale and should not be \
+             quoted as geodetic results. The exported KMZ is the data itself; this \
+             page only describes it.</footer>\n</body></html>\n",
+        );
+
+        write_atomic(output, html.as_bytes())?;
+        Ok(SummaryReport {
+            output: output.to_path_buf(),
+            features: rows.len(),
+            totals,
+        })
+    }
+}
+
+/// Feature ids the area selects, in document order.
+fn select_ids(lib: &Library, dataset_id: DatasetId, area: &Area) -> Result<Vec<i64>, LibraryError> {
+    match area {
+        Area::Circle(circle) => Ok(lib.select_circle(dataset_id, circle, usize::MAX)?),
+        Area::Polygon(ring) => Ok(lib.select_polygon(dataset_id, ring, usize::MAX)?),
+    }
+}
+
+impl Library {
+    /// Select without exporting; shared by the two report writers.
+    fn select_area(&self, dataset_id: DatasetId, area: &Area) -> Result<Vec<i64>, LibraryError> {
+        select_ids(self, dataset_id, area)
+    }
+}
+
+fn describe_area(area: &Area) -> String {
+    match area {
+        Area::Circle(c) => format!("{:.5}, {:.5} within {:.0} m", c.lon, c.lat, c.radius_m),
+        Area::Polygon(ring) => format!("drawn outline, {} corners", ring.len()),
+    }
+}
+
+fn csv_row(fields: &[&str]) -> String {
+    let mut line = String::new();
+    for (i, field) in fields.iter().enumerate() {
+        if i > 0 {
+            line.push(',');
+        }
+        line.push_str(&csv_field(field));
+    }
+    line.push_str("\r\n");
+    line
+}
+
+/// RFC 4180 quoting. Always quoted, so a field that grows a comma later cannot
+/// silently shift the columns.
+fn csv_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        if ch == '"' {
+            out.push('"');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+fn escape_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn row2(label: &str, value: &str) -> String {
+    format!(
+        "<tr><td>{}</td><td>{}</td></tr>\n",
+        escape_html(label),
+        escape_html(value)
+    )
+}
+
+fn clip(value: &str, limit: usize) -> String {
+    if value.chars().count() <= limit {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(limit).collect();
+    out.push('…');
+    out
+}
+
+/// UTC timestamp with no date-library dependency.
+fn utc_stamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    let rem = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        rem / 3600,
+        (rem % 3600) / 60
+    )
+}
+
+/// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
+/// `civil_from_days`).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quoted_field_survives_commas_quotes_and_newlines() {
+        assert_eq!(csv_field("plain"), "\"plain\"");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
+    }
+
+    #[test]
+    fn html_escapes_the_five_dangerous_characters() {
+        assert_eq!(
+            escape_html("<b>A & B</b> \"x\" 'y'"),
+            "&lt;b&gt;A &amp; B&lt;/b&gt; &quot;x&quot; &#39;y&#39;"
+        );
+    }
+
+    #[test]
+    fn dates_are_gregorian() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    }
+
+    #[test]
+    fn a_long_description_is_clipped_on_a_character_boundary() {
+        let text = "é".repeat(50);
+        let clipped = clip(&text, 10);
+        assert_eq!(clipped.chars().count(), 11);
+        assert!(clipped.ends_with('…'));
+    }
+}

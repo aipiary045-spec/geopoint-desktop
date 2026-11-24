@@ -1,7 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { demoDatasets, demoMapShapes, demoPreview, demoSearch } from "./demo";
+import {
+  demoDatasets,
+  demoFeatureDetail,
+  demoMapShapes,
+  demoPreview,
+  demoSearch,
+} from "./demo";
 
 /** True only inside the packaged app; the browser build has no backend. */
 export const isDesktop =
@@ -107,6 +113,63 @@ export interface MapView {
   truncated: boolean;
 }
 
+/** Everything the inspector shows about one placemark. */
+export interface FeatureDetail {
+  id: number;
+  dataset_id: number;
+  name: string | null;
+  description: string | null;
+  geom_type: string | null;
+  folder: string | null;
+  source_id: string | null;
+  bbox: [number, number, number, number] | null;
+  centroid: [number, number] | null;
+  time_begin: string | null;
+  time_end: string | null;
+  area_m2: number;
+  length_m: number;
+  attributes: [string, string][];
+  raw_xml: string | null;
+  raw_xml_truncated: boolean;
+}
+
+/** A saved area, in the shape the preferences file keeps. */
+export interface AreaShape {
+  kind: string;
+  lon: number;
+  lat: number;
+  radius_m: number;
+  ring: [number, number][];
+}
+
+export interface SavedArea {
+  id: string;
+  name: string;
+  dataset_id: number | null;
+  dataset_name: string | null;
+  shape: AreaShape;
+  created_at: number;
+}
+
+/** Where the window was the last time it closed. */
+export interface Session {
+  dataset_id: number | null;
+  center: [number, number] | null;
+  zoom: number | null;
+  radius_m: number | null;
+  mode: string | null;
+  ring: [number, number][];
+  clip: boolean;
+  basemap: string | null;
+}
+
+export interface Settings {
+  data_root: string;
+  library_root: string;
+  storage_root: string | null;
+  requires_restart: boolean;
+}
+
 function guard() {
   if (!isDesktop) {
     throw new Error("Choose a KMZ inside the GeoPoint desktop app.");
@@ -198,6 +261,109 @@ export async function mapShapes(
     maxLat,
     zoom,
   });
+}
+
+export async function featureDetail(featureId: number): Promise<FeatureDetail> {
+  if (!isDesktop) return demoFeatureDetail(featureId);
+  return invoke<FeatureDetail>("feature_detail", { featureId });
+}
+
+export async function sessionGet(): Promise<Session | null> {
+  if (!isDesktop) return null;
+  return invoke<Session>("session_get");
+}
+
+export async function sessionPut(session: Session): Promise<void> {
+  if (!isDesktop) return;
+  await invoke("session_put", { session });
+}
+
+export async function areasGet(): Promise<SavedArea[]> {
+  if (!isDesktop) return [];
+  return invoke<SavedArea[]>("areas_get");
+}
+
+export async function areasAdd(
+  name: string,
+  datasetId: number | null,
+  datasetName: string | null,
+  area: AreaSpec,
+): Promise<SavedArea[]> {
+  guard();
+  return invoke<SavedArea[]>("areas_add", { name, datasetId, datasetName, area });
+}
+
+export async function areasDelete(id: string): Promise<SavedArea[]> {
+  if (!isDesktop) return [];
+  return invoke<SavedArea[]>("areas_delete", { id });
+}
+
+export async function settingsGet(): Promise<Settings | null> {
+  if (!isDesktop) return null;
+  return invoke<Settings>("settings_get");
+}
+
+/** Pick a different library location; it is used from the next start. */
+export async function chooseStorageRoot(): Promise<Settings | null> {
+  guard();
+  const dir = await open({
+    directory: true,
+    multiple: false,
+    title: "Choose where GeoPoint keeps its library",
+  });
+  if (typeof dir !== "string") return null;
+  return invoke<Settings>("set_storage_root", { path: dir });
+}
+
+export async function useDefaultStorageRoot(): Promise<Settings | null> {
+  guard();
+  return invoke<Settings>("set_storage_root", { path: null });
+}
+
+export async function exportAreaCsv(
+  datasetId: number,
+  area: AreaSpec,
+): Promise<{ output: string; rows: number } | null> {
+  guard();
+  const path = await save({
+    defaultPath: "geopoint-area.csv",
+    filters: [{ name: "CSV", extensions: ["csv"] }],
+  });
+  if (typeof path !== "string") return null;
+  return invoke<{ output: string; rows: number }>("export_area_csv", {
+    datasetId,
+    area,
+    output: path,
+  });
+}
+
+export async function exportAreaSummary(
+  datasetId: number,
+  area: AreaSpec,
+): Promise<{ output: string; features: number } | null> {
+  guard();
+  const path = await save({
+    defaultPath: "geopoint-area-summary.html",
+    filters: [{ name: "HTML summary", extensions: ["html"] }],
+  });
+  if (typeof path !== "string") return null;
+  return invoke<{ output: string; features: number }>("export_area_summary", {
+    datasetId,
+    area,
+    output: path,
+  });
+}
+
+/** Show a written file in Explorer, selected. */
+export async function revealFile(path: string): Promise<void> {
+  if (!isDesktop) return;
+  await invoke("reveal_file", { path });
+}
+
+/** Open a written file with its associated application (Google Earth for a KMZ). */
+export async function openFile(path: string): Promise<void> {
+  if (!isDesktop) return;
+  await invoke("open_file", { path });
 }
 
 export function formatArea(m2: number): string {

@@ -16,12 +16,12 @@ measured, limitations written down), and no phase starts until the previous one'
 | 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` (23 ADRs) |
 | 1 | Tauri foundation, React shell, navigation, local database, storage root | **Built, never run** — six commands, a React shell, app-data storage root and Windows bundle config exist and type-check for Windows. The build VM has no WebKitGTK/GTK headers and the account is not root, so no window has been opened here. A browser demo mode covers the read path. |
 | 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v4 index (sibling order, document elements, cached measurements), ZIP safety limits, capability report. 100k features: 69 MB peak, 6.2 s (v3 measured 5.0 s before the measurement columns). 400k: 258 MB, 21 s before caching, not re-measured. No real KMZ has been tested. |
-| 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, and a browser demo dataset. No feature inspector, density grid or tile proxy. |
+| 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
-| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is implemented, cached per feature and surfaced in the area preview and export summary; the explorer, filtering and per-feature inspection UI are not started |
-| 6 | Tabular and document exports: CSV, XLSX, PDF | **Not started** |
-| 7 | Windows installer, packaging, upgrade testing | **Not started** — requires a Windows machine |
+| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is implemented, cached per feature and surfaced in the area preview, the export summary and the feature inspector; the explorer and filtering are not started |
+| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — the area's features as a quoted CSV table, plus a one-page HTML summary; XLSX and PDF not started |
+| 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
 ---
 
@@ -1216,3 +1216,46 @@ which cross-builds `x86_64-pc-windows-gnu` from Linux without root and packages
 * Still unproven: the exe has **never been executed** — this VM has no Windows and no Wine. Installer
   and MSI/NSIS bundling, code signing, WebView2 absence, and real-KMZ behaviour all wait on a Windows
   run. Crash reports go to `%APPDATA%\\com.geopoint.desktop\\logs`.
+
+### 2026-11-24 (shell, second pass) — inspect, remember, work offline, report
+
+Six gaps between "the core works" and "this feels finished", all in the shell:
+
+* **Feature inspector.** `Store::feature_detail` answers one placemark in a single round trip: name,
+  folder path, geometry type, centroid and bbox, `TimeStamp`, cached area and length, `ExtendedData`
+  as ordered key/value pairs, and the stored `<Placemark>` markup capped at 20 KB in SQL (a
+  `MultiGeometry` with 100k coordinates is not worth sending over IPC). The window shows it as a
+  card over the map on a click, with "zoom to" and "centre area here". Clicking empty map still moves
+  the area centre; drawing keeps its own gesture.
+* **Persistence.** `prefs.json` beside the library keeps the session (dataset, centre, zoom, radius,
+  mode, drawn ring, clip, base map) and up to 200 named areas. It is a file, not index rows, because
+  a saved area is the user's work while the index is derived; a missing or damaged file loads as
+  defaults instead of failing the start. Saved areas reopen with their dataset and shape.
+* **Show me the file.** `reveal_file` selects the export in Explorer and `open_file` hands it to
+  whatever `.kmz` is associated with (Google Earth, when installed). Both use `explorer.exe` and
+  `cmd /C start` directly, so no new plugin or dependency; a missing file is an error, not a silent
+  no-op.
+* **Offline base map.** The style now carries a generated 10° graticule and a background layer.
+  Switching base map toggles layer visibility only, so the data, the drawn area and the selection
+  survive the switch. No tiles are requested in offline mode.
+* **One window, movable library.** A second launch takes an advisory lock on `instance.lock` and
+  shows "GeoPoint is already running" instead of opening a duplicate window; the OS drops the lock
+  when the process ends, so a crash cannot leave a stale one. Settings can point the library at
+  another folder — it applies on the next start, and says so rather than pretending it moved. The
+  NSIS/MSI bundle is configured for `currentUser` installs with an embedded WebView2 bootstrapper;
+  **no installer has been built, run or upgraded**, which needs Windows.
+* **CSV and a summary.** "Save CSV" writes the area's features with folder, type, lon/lat, measured
+  area and length, description and `key=value` attributes: always-quoted RFC 4180 fields, CRLF, UTF-8
+  BOM for Excel, atomic write. "Save summary" writes one printable HTML page with the area definition,
+  counts by geometry type, land and road totals, and the busiest folders — every value HTML-escaped,
+  with a footer that says the measurements are not geodetic.
+
+**Checks:** `cargo test --workspace` **183 passed** (20 new: 4 inspector, 4 report writers, 8
+preferences, 4 unit tests for CSV/HTML escaping and the date conversion); `cargo clippy --workspace
+--all-targets -- -D warnings` and `cargo fmt --check` clean; `npm run build` (tsc + vite) clean; the
+shell type-checks for `x86_64-pc-windows-gnu`; `scripts/build-windows.sh` produces a fresh 2.88 MB
+portable zip.
+
+**Not verified:** nothing here has been seen in a window. The inspector, the saved-area list, the
+offline grid, the single-instance dialog, Explorer integration and the installer are all unexercised
+on Windows; the browser demo covers the map, preview and search only.

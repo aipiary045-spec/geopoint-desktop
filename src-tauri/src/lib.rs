@@ -1,11 +1,13 @@
 //! The desktop shell: thin commands over `geopoint-app`, which owns all the
 //! behaviour and is tested without a window.
 
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use geopoint_app::area::{Area, ExportMode};
+use geopoint_app::prefs::{self, AreaShape, SavedArea, Session};
 use geopoint_app::{ExportPhase, ImportPhase, Library};
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::MapGeometry;
@@ -17,6 +19,11 @@ struct AppState {
     library: Mutex<Library>,
     /// Set while a cancellable operation runs, so a second command can stop it.
     cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// App-data root, where preferences live. The library may be elsewhere.
+    data_root: PathBuf,
+    /// Held for the life of the process: the OS drops the advisory lock when
+    /// this process ends, which is what tells a second launch to stand down.
+    _instance_lock: File,
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -51,6 +58,14 @@ impl AreaDto {
                     .map(|&(lon, lat)| Point { lon, lat })
                     .collect(),
             ),
+        }
+    }
+
+    /// The same area, in the shape the preferences file keeps.
+    fn to_shape(&self) -> AreaShape {
+        match self {
+            AreaDto::Circle { lon, lat, radius_m } => AreaShape::circle(*lon, *lat, *radius_m),
+            AreaDto::Polygon { ring } => AreaShape::polygon(ring.clone()),
         }
     }
 }
@@ -142,6 +157,46 @@ struct MapViewDto {
     matched: usize,
     returned: usize,
     truncated: bool,
+}
+
+#[derive(Serialize)]
+struct FeatureDetailDto {
+    id: i64,
+    dataset_id: i64,
+    name: Option<String>,
+    description: Option<String>,
+    geom_type: Option<String>,
+    folder: Option<String>,
+    source_id: Option<String>,
+    bbox: Option<(f64, f64, f64, f64)>,
+    centroid: Option<(f64, f64)>,
+    time_begin: Option<String>,
+    time_end: Option<String>,
+    area_m2: f64,
+    length_m: f64,
+    attributes: Vec<(String, String)>,
+    raw_xml: Option<String>,
+    raw_xml_truncated: bool,
+}
+
+#[derive(Serialize)]
+struct SettingsDto {
+    data_root: String,
+    library_root: String,
+    storage_root: Option<String>,
+    requires_restart: bool,
+}
+
+#[derive(Serialize)]
+struct CsvDto {
+    output: String,
+    rows: usize,
+}
+
+#[derive(Serialize)]
+struct SummaryDto {
+    output: String,
+    features: usize,
 }
 
 /// Import off the main thread, reporting progress and honouring cancel.
@@ -433,20 +488,256 @@ async fn map_shapes(
     .map_err(err)?
 }
 
+/// Everything the inspector shows about one placemark.
+#[tauri::command]
+async fn feature_detail(app: AppHandle, feature_id: i64) -> Result<FeatureDetailDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let d = lib.feature_detail(feature_id).map_err(err)?;
+        Ok(FeatureDetailDto {
+            id: d.id,
+            dataset_id: d.dataset_id,
+            name: d.name,
+            description: d.description,
+            geom_type: d.geom_type,
+            folder: d.folder_path,
+            source_id: d.source_id,
+            bbox: d.bbox,
+            centroid: d.centroid,
+            time_begin: d.time_begin,
+            time_end: d.time_end,
+            area_m2: d.area_m2,
+            length_m: d.length_m,
+            attributes: d.attributes,
+            raw_xml: d.raw_xml,
+            raw_xml_truncated: d.raw_xml_truncated,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn session_get(state: State<'_, AppState>) -> Result<Session, String> {
+    Ok(prefs::load(&state.data_root).session)
+}
+
+/// Remember where the window was, so the next start is not a blank map.
+#[tauri::command]
+fn session_put(state: State<'_, AppState>, session: Session) -> Result<(), String> {
+    let mut all = prefs::load(&state.data_root);
+    all.session = session;
+    prefs::save(&state.data_root, &all).map_err(err)
+}
+
+#[tauri::command]
+fn areas_get(state: State<'_, AppState>) -> Result<Vec<SavedArea>, String> {
+    Ok(prefs::load(&state.data_root).saved_areas)
+}
+
+#[tauri::command]
+fn areas_add(
+    state: State<'_, AppState>,
+    name: String,
+    dataset_id: Option<i64>,
+    dataset_name: Option<String>,
+    area: AreaDto,
+) -> Result<Vec<SavedArea>, String> {
+    let mut all = prefs::load(&state.data_root);
+    all.add_area(&name, dataset_id, dataset_name, area.to_shape());
+    prefs::save(&state.data_root, &all).map_err(err)?;
+    Ok(all.saved_areas)
+}
+
+#[tauri::command]
+fn areas_delete(state: State<'_, AppState>, id: String) -> Result<Vec<SavedArea>, String> {
+    let mut all = prefs::load(&state.data_root);
+    all.remove_area(&id);
+    prefs::save(&state.data_root, &all).map_err(err)?;
+    Ok(all.saved_areas)
+}
+
+#[tauri::command]
+fn settings_get(state: State<'_, AppState>) -> Result<SettingsDto, String> {
+    let all = prefs::load(&state.data_root);
+    let library_root = all
+        .storage_root
+        .clone()
+        .unwrap_or_else(|| state.data_root.display().to_string());
+    Ok(SettingsDto {
+        data_root: state.data_root.display().to_string(),
+        library_root,
+        storage_root: all.storage_root,
+        requires_restart: false,
+    })
+}
+
+/// Move the library. The open one keeps working until the app restarts, so the
+/// answer says so rather than pretending the move already happened.
+#[tauri::command]
+fn set_storage_root(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<SettingsDto, String> {
+    let mut all = prefs::load(&state.data_root);
+    all.storage_root = match path {
+        Some(p) if !p.trim().is_empty() => {
+            let dir = PathBuf::from(p.trim());
+            std::fs::create_dir_all(&dir).map_err(err)?;
+            Some(dir.display().to_string())
+        }
+        _ => None,
+    };
+    prefs::save(&state.data_root, &all).map_err(err)?;
+    let library_root = all
+        .storage_root
+        .clone()
+        .unwrap_or_else(|| state.data_root.display().to_string());
+    Ok(SettingsDto {
+        data_root: state.data_root.display().to_string(),
+        library_root,
+        storage_root: all.storage_root,
+        requires_restart: true,
+    })
+}
+
+/// Show the export in its folder, with the file selected.
+#[tauri::command]
+fn reveal_file(path: String) -> Result<(), String> {
+    let file = PathBuf::from(&path);
+    if !file.exists() {
+        return Err(format!("{path} is no longer there"));
+    }
+    #[cfg(windows)]
+    {
+        // explorer.exe reports exit code 1 even when it succeeds, so only the
+        // spawn itself counts as a failure.
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", file.display()))
+            .spawn()
+            .map_err(err)?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        Err("revealing a file in Explorer is only available in the Windows build".to_string())
+    }
+}
+
+/// Open a file with whatever Windows has associated with it. For an exported
+/// `.kmz` with Google Earth installed, that is Google Earth.
+#[tauri::command]
+fn open_file(path: String) -> Result<(), String> {
+    let file = PathBuf::from(&path);
+    if !file.is_file() {
+        return Err(format!("{path} is no longer there"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // `start` needs its own empty first argument: the window title.
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()
+            .map_err(err)?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        Err("opening the export is only available in the Windows build".to_string())
+    }
+}
+
+#[tauri::command]
+async fn export_area_csv(
+    app: AppHandle,
+    dataset_id: i64,
+    area: AreaDto,
+    output: String,
+) -> Result<CsvDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let report = lib
+            .export_area_csv(dataset_id, &area.to_area(), Path::new(&output))
+            .map_err(err)?;
+        Ok(CsvDto {
+            output: report.output.display().to_string(),
+            rows: report.rows,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn export_area_summary(
+    app: AppHandle,
+    dataset_id: i64,
+    area: AreaDto,
+    output: String,
+) -> Result<SummaryDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let report = lib
+            .export_area_summary(dataset_id, &area.to_area(), Path::new(&output))
+            .map_err(err)?;
+        Ok(SummaryDto {
+            output: report.output.display().to_string(),
+            features: report.features,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let root = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&root)?;
+            let data_root = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_root)?;
+            // One window at a time. The lock is advisory and released by the
+            // OS when this process ends, so a crash cannot leave a stale one.
+            let instance_lock = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(data_root.join("instance.lock"))?;
+            match instance_lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    use tauri_plugin_dialog::DialogExt;
+                    app.dialog()
+                        .message("GeoPoint is already running. Switch to that window.")
+                        .title("GeoPoint")
+                        .blocking_show();
+                    std::process::exit(0);
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
             // Nothing else can show a panic in a windowed build; a failure to
             // install logging must not stop the app from starting.
-            let _ = geopoint_app::crash::install_panic_hook(&root.join("logs"));
-            let library = Library::open(&root)?;
+            let _ = geopoint_app::crash::install_panic_hook(&data_root.join("logs"));
+            let stored = prefs::load(&data_root);
+            let library_root = stored
+                .storage_root
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_root.clone());
+            std::fs::create_dir_all(&library_root)?;
+            let library = Library::open(&library_root)?;
             app.manage(AppState {
                 library: Mutex::new(library),
                 cancel: Mutex::new(None),
+                data_root,
+                _instance_lock: instance_lock,
             });
             Ok(())
         })
@@ -459,7 +750,19 @@ pub fn run() {
             search_features,
             delete_dataset,
             storage_stats,
-            cancel_operation
+            cancel_operation,
+            feature_detail,
+            session_get,
+            session_put,
+            areas_get,
+            areas_add,
+            areas_delete,
+            settings_get,
+            set_storage_root,
+            reveal_file,
+            open_file,
+            export_area_csv,
+            export_area_summary
         ])
         .run(tauri::generate_context!())
         .expect("error while running GeoPoint");

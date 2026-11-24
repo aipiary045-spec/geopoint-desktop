@@ -6,29 +6,77 @@ import {
   Dataset,
   ExportResult,
   FeatureCollection,
+  FeatureDetail,
   Preview,
   Progress,
+  SavedArea,
+  Session,
+  Settings,
+  areasAdd,
+  areasDelete,
+  areasGet,
   cancelOperation,
+  chooseStorageRoot,
+  deleteDataset,
   exportArea,
+  exportAreaCsv,
+  exportAreaSummary,
+  featureDetail,
   formatArea,
+  formatBytes,
   formatLength,
   importKmz,
   isDesktop,
   listDatasets,
-  SearchHit,
-  Storage,
-  deleteDataset,
-  formatBytes,
   mapShapes,
   onProgress,
+  openFile,
   previewArea,
+  revealFile,
   searchFeatures,
+  sessionGet,
+  sessionPut,
+  settingsGet,
   storageStats,
+  useDefaultStorageRoot,
+  SearchHit,
+  Storage,
 } from "./api";
 
 type Mode = "circle" | "draw";
+type Basemap = "street" | "offline";
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
+
+/**
+ * A plain lat/lon grid for the offline base map.
+ *
+ * Without a network there are no tiles, and a blank canvas makes it impossible
+ * to tell where you are or which way is north. The grid costs no requests and
+ * every data layer, the drawn area and the export keep working over it.
+ */
+function graticule(): FeatureCollection {
+  const features: unknown[] = [];
+  for (let lon = -180; lon <= 180; lon += 10) {
+    const line: [number, number][] = [];
+    for (let lat = -80; lat <= 80; lat += 10) line.push([lon, lat]);
+    features.push({
+      type: "Feature",
+      properties: {},
+      geometry: { type: "LineString", coordinates: line },
+    });
+  }
+  for (let lat = -80; lat <= 80; lat += 10) {
+    const line: [number, number][] = [];
+    for (let lon = -180; lon <= 180; lon += 10) line.push([lon, lat]);
+    features.push({
+      type: "Feature",
+      properties: {},
+      geometry: { type: "LineString", coordinates: line },
+    });
+  }
+  return { type: "FeatureCollection", features };
+}
 
 function progressLabel(p: Progress): string {
   switch (p.phase) {
@@ -123,6 +171,14 @@ export default function App() {
   // Sources and layers only exist after the style loads, so anything that
   // writes to them has to wait for this flag.
   const [mapReady, setMapReady] = useState(false);
+  const [detail, setDetail] = useState<FeatureDetail | null>(null);
+  const [savedAreas, setSavedAreas] = useState<SavedArea[]>([]);
+  const [areaName, setAreaName] = useState("");
+  const [basemap, setBasemap] = useState<Basemap>("street");
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  // The map is created after the session loads, so the saved zoom waits here.
+  const restoredZoom = useRef<number | null>(null);
 
   const setSource = useCallback((id: string, data: FeatureCollection) => {
     const source = map.current?.getSource(id);
@@ -153,6 +209,14 @@ export default function App() {
     }
   }, [setSource]);
 
+  const openFeature = useCallback(async (featureId: number) => {
+    try {
+      setDetail(await featureDetail(featureId));
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
   useEffect(() => {
     if (!container.current || map.current) return;
     const m = new maplibregl.Map({
@@ -169,8 +233,19 @@ export default function App() {
             tileSize: 256,
             attribution: "© OpenStreetMap contributors",
           },
+          grid: { type: "geojson", data: graticule() as never },
         },
-        layers: [{ id: "osm", type: "raster", source: "osm" }],
+        layers: [
+          { id: "bg", type: "background", paint: { "background-color": "#0b1017" } },
+          { id: "osm", type: "raster", source: "osm" },
+          {
+            id: "grid",
+            type: "line",
+            source: "grid",
+            layout: { visibility: "none" },
+            paint: { "line-color": "#233242", "line-width": 1 },
+          },
+        ],
       },
     });
     map.current = m;
@@ -282,8 +357,19 @@ export default function App() {
       if (!traced.current) setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
     });
 
+    // A placemark under the pointer opens the inspector; empty map moves the
+    // area centre. Drawing has its own gesture, so a click there does neither.
     m.on("click", (e) => {
-      if (modeRef.current === "circle") setCenter([e.lngLat.lng, e.lngLat.lat]);
+      if (modeRef.current === "draw") return;
+      const hit = m.queryRenderedFeatures(e.point, {
+        layers: ["features-points", "features-line", "features-fill"],
+      });
+      const id = Number(hit[0]?.properties?.id);
+      if (hit.length > 0 && Number.isInteger(id)) {
+        void openFeature(id);
+        return;
+      }
+      setCenter([e.lngLat.lng, e.lngLat.lat]);
     });
     m.on("moveend", () => void loadShapes());
 
@@ -291,7 +377,7 @@ export default function App() {
       m.remove();
       map.current = null;
     };
-  }, [loadShapes]);
+  }, [loadShapes, openFeature]);
 
   useEffect(() => {
     modeRef.current = mode;
@@ -307,6 +393,15 @@ export default function App() {
     else m.dragPan.enable();
     m.getCanvas().style.cursor = mode === "draw" ? "crosshair" : "";
   }, [mode, mapReady]);
+
+  // Switching base maps only toggles two layers, so the data, the drawn area
+  // and the selection all survive the switch.
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !mapReady) return;
+    m.setLayoutProperty("osm", "visibility", basemap === "street" ? "visible" : "none");
+    m.setLayoutProperty("grid", "visibility", basemap === "offline" ? "visible" : "none");
+  }, [basemap, mapReady]);
 
   // Corner handles, so a placed point can be picked up and moved.
   useEffect(() => {
@@ -359,6 +454,7 @@ export default function App() {
   useEffect(() => {
     if (selected === null) return;
     selectedRef.current = selected;
+    setDetail(null);
     const dataset = datasets.find((d) => d.id === selected);
     const m = map.current;
     if (dataset?.bounds && m) {
@@ -409,6 +505,159 @@ export default function App() {
     };
   }, []);
 
+  // Pick up where the last run left off. A failed read is silent: defaults are
+  // a perfectly good start.
+  useEffect(() => {
+    void (async () => {
+      if (!isDesktop) return;
+      try {
+        const [s, list, currentSettings] = await Promise.all([
+          sessionGet(),
+          areasGet(),
+          settingsGet(),
+        ]);
+        setSavedAreas(list);
+        setSettings(currentSettings);
+        if (!s) return;
+        restoredZoom.current = s.zoom;
+        if (s.center) setCenter(s.center);
+        if (s.radius_m !== null) setRadius(s.radius_m);
+        if (s.mode === "circle" || s.mode === "draw") setMode(s.mode);
+        if (s.ring.length >= 3) setRing(s.ring);
+        setClip(s.clip);
+        if (s.basemap === "street" || s.basemap === "offline") setBasemap(s.basemap);
+        if (s.dataset_id !== null) setSelected(s.dataset_id);
+      } catch (e) {
+        setStatus(e instanceof Error ? e.message : String(e));
+      }
+    })();
+  }, []);
+
+  // The saved zoom has to wait for the map, which is created later.
+  useEffect(() => {
+    if (!mapReady || restoredZoom.current === null) return;
+    map.current?.setZoom(restoredZoom.current);
+    restoredZoom.current = null;
+  }, [mapReady]);
+
+  // Write the session as the user moves, debounced so a drag is one write.
+  useEffect(() => {
+    if (!isDesktop || !mapReady) return;
+    const session: Session = {
+      dataset_id: selected,
+      center,
+      zoom: map.current?.getZoom() ?? null,
+      radius_m: radius,
+      mode,
+      ring,
+      clip,
+      basemap,
+    };
+    const timer = window.setTimeout(() => {
+      void sessionPut(session).catch((e) =>
+        setStatus(e instanceof Error ? e.message : String(e)),
+      );
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [selected, center, radius, mode, ring, clip, basemap, mapReady]);
+
+  const onSaveArea = async () => {
+    if (selected === null || !areaReady) return;
+    try {
+      const list = await areasAdd(
+        areaName,
+        selected,
+        datasets.find((d) => d.id === selected)?.name ?? null,
+        area,
+      );
+      setSavedAreas(list);
+      setAreaName("");
+      setStatus(`Saved area "${list[0]?.name ?? "area"}".`);
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const applyArea = (saved: SavedArea) => {
+    const shape = saved.shape;
+    if (saved.dataset_id !== null && datasets.some((d) => d.id === saved.dataset_id)) {
+      setSelected(saved.dataset_id);
+    }
+    if (shape.kind === "polygon" && shape.ring.length >= 3) {
+      setMode("draw");
+      setRing(shape.ring);
+    } else {
+      setMode("circle");
+      setCenter([shape.lon, shape.lat]);
+      setRadius(shape.radius_m > 0 ? shape.radius_m : 2_000);
+      map.current?.flyTo({ center: [shape.lon, shape.lat], zoom: 14, duration: 500 });
+    }
+  };
+
+  const removeArea = async (id: string) => {
+    try {
+      setSavedAreas(await areasDelete(id));
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const onChangeRoot = async () => {
+    try {
+      const next = await chooseStorageRoot();
+      if (next) {
+        setSettings(next);
+        setStatus("Library location saved — restart GeoPoint to open it.");
+      }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const onDefaultRoot = async () => {
+    try {
+      const next = await useDefaultStorageRoot();
+      if (next) {
+        setSettings(next);
+        setStatus("Library location reset to the default — restart GeoPoint to apply.");
+      }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const onCsv = async () => {
+    if (selected === null) return;
+    setBusy("Preparing the table…");
+    setStatus(null);
+    try {
+      const out = await exportAreaCsv(selected, area);
+      if (out) setStatus(`Wrote ${out.rows.toLocaleString()} rows to ${out.output}`);
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onSummary = async () => {
+    if (selected === null) return;
+    setBusy("Writing the summary…");
+    setStatus(null);
+    try {
+      const out = await exportAreaSummary(selected, area);
+      if (out) {
+        setStatus(
+          `Wrote a summary of ${out.features.toLocaleString()} features to ${out.output}`,
+        );
+      }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   // Names are searched as you type, with a short pause so a 100k index is not
   // queried once per keystroke.
   useEffect(() => {
@@ -427,6 +676,27 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [selected, query]);
 
+  const zoomToFeature = (d: FeatureDetail) => {
+    const m = map.current;
+    if (!m) return;
+    if (d.bbox) {
+      const [w, s, e, n] = d.bbox;
+      if (Math.abs(e - w) < 1e-9 && Math.abs(n - s) < 1e-9) {
+        m.flyTo({ center: [w, s], zoom: 17, duration: 500 });
+      } else {
+        m.fitBounds(
+          [
+            [w, s],
+            [e, n],
+          ],
+          { padding: 80, duration: 500, maxZoom: 18 },
+        );
+      }
+    } else if (d.centroid) {
+      m.flyTo({ center: d.centroid, zoom: 15, duration: 500 });
+    }
+  };
+
   const goToHit = (hit: SearchHit) => {
     if (hit.lon === null || hit.lat === null) return;
     setMode("circle");
@@ -439,8 +709,11 @@ export default function App() {
       const list = await listDatasets();
       setDatasets(list);
       setStorage(await storageStats());
-      if (list.length === 0) setSelected(null);
-      else if (selected === null) setSelected(list[0].id);
+      setSelected((current) => {
+        if (list.length === 0) return null;
+        if (current !== null && list.some((d) => d.id === current)) return current;
+        return list[0].id;
+      });
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     }
@@ -497,6 +770,7 @@ export default function App() {
         setPreview(null);
         setResult(null);
         setHits([]);
+        setDetail(null);
         setViewInfo(null);
         setSource("features", empty());
       }
@@ -688,7 +962,9 @@ export default function App() {
                   />
                 </div>
               </label>
-              <p className="hint">Click the map to move the centre.</p>
+              <p className="hint">
+                Click empty map to move the centre, or click a feature to read it.
+              </p>
             </>
           ) : (
             <>
@@ -710,6 +986,108 @@ export default function App() {
                   Clear
                 </button>
               </div>
+            </>
+          )}
+        </section>
+
+        <section>
+          <h2>Saved areas</h2>
+          <div className="row2">
+            <input
+              type="text"
+              className="area-name"
+              placeholder="Name this area…"
+              value={areaName}
+              onChange={(e) => setAreaName(e.target.value)}
+            />
+            <button
+              className="ghost"
+              onClick={() => void onSaveArea()}
+              disabled={!isDesktop || selected === null || !areaReady}
+            >
+              Save area
+            </button>
+          </div>
+          {savedAreas.length === 0 ? (
+            <p className="hint">
+              A saved area reopens in one click, with its dataset and radius.
+            </p>
+          ) : (
+            <ul className="datasets">
+              {savedAreas.map((saved) => (
+                <li key={saved.id} className="dataset-row">
+                  <button className="row" onClick={() => applyArea(saved)}>
+                    <strong>{saved.name}</strong>
+                    <span>
+                      {saved.shape.kind === "polygon"
+                        ? `${saved.shape.ring.length} corners`
+                        : `${Math.round(saved.shape.radius_m).toLocaleString()} m radius`}
+                      {saved.dataset_name ? ` · ${saved.dataset_name}` : ""}
+                    </span>
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={() => void removeArea(saved.id)}
+                    aria-label={`Delete saved area ${saved.name}`}
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section>
+          <h2>Base map</h2>
+          <div className="segmented">
+            <button
+              className={basemap === "street" ? "seg on" : "seg"}
+              onClick={() => setBasemap("street")}
+            >
+              Street map
+            </button>
+            <button
+              className={basemap === "offline" ? "seg on" : "seg"}
+              onClick={() => setBasemap("offline")}
+            >
+              Offline grid
+            </button>
+          </div>
+          <p className="hint">
+            {basemap === "street"
+              ? "Tiles come from OpenStreetMap, so this view needs a connection."
+              : "A plain lat/lon grid and no requests. Drawing, preview and export all work."}
+          </p>
+        </section>
+
+        <section>
+          <div className="section-head">
+            <h2>Settings</h2>
+            <button className="link" onClick={() => setShowSettings((v) => !v)}>
+              {showSettings ? "Hide" : "Show"}
+            </button>
+          </div>
+          {showSettings && (
+            <>
+              <p className="hint break">
+                Library: {settings?.library_root ?? "the app data folder"}
+              </p>
+              {isDesktop && (
+                <div className="row2">
+                  <button className="ghost" onClick={() => void onChangeRoot()}>
+                    Change location…
+                  </button>
+                  <button className="ghost" onClick={() => void onDefaultRoot()}>
+                    Use default
+                  </button>
+                </div>
+              )}
+              <p className="hint">
+                A new location is used from the next start; the open library keeps working
+                until then. Everything stays on this computer, and only one window can run
+                at a time.
+              </p>
             </>
           )}
         </section>
@@ -792,6 +1170,40 @@ export default function App() {
           </section>
         )}
         {status && <p className="status">{status}</p>}
+        {result && (
+          <section className="result">
+            <h2>Last export</h2>
+            <p className="hint">
+              {result.features.toLocaleString()} features · {result.resources} resources ·{" "}
+              {result.validation_ok ? "re-imported and matched" : "validation failed"}
+            </p>
+            <p className="hint break">{result.output}</p>
+            <div className="row2">
+              <button className="ghost" onClick={() => void revealFile(result.output)}>
+                Show in folder
+              </button>
+              <button className="ghost" onClick={() => void openFile(result.output)}>
+                Open in Google Earth
+              </button>
+            </div>
+            <div className="row2">
+              <button
+                className="ghost"
+                onClick={() => void onCsv()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save CSV…
+              </button>
+              <button
+                className="ghost"
+                onClick={() => void onSummary()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save summary…
+              </button>
+            </div>
+          </section>
+        )}
         {result && !result.validation_ok && (
           <ul className="problems">
             {result.mismatches.slice(0, 5).map((m) => (
@@ -803,10 +1215,108 @@ export default function App() {
 
       <div className={busy ? "map locked" : "map"}>
         <div className="map-canvas" ref={container} />
+        {detail && (
+          <aside className="inspector">
+            <div className="inspector-head">
+              <div>
+                <h2>Feature</h2>
+                <strong>{detail.name ?? "(no name)"}</strong>
+                {detail.folder && <p className="hint">{detail.folder}</p>}
+              </div>
+              <button
+                className="danger"
+                onClick={() => setDetail(null)}
+                aria-label="Close the inspector"
+              >
+                ×
+              </button>
+            </div>
+            <dl>
+              <div>
+                <dt>Type</dt>
+                <dd>{detail.geom_type ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Land</dt>
+                <dd>{formatArea(detail.area_m2)}</dd>
+              </div>
+              <div>
+                <dt>Length</dt>
+                <dd>{formatLength(detail.length_m)}</dd>
+              </div>
+              {detail.centroid && (
+                <div>
+                  <dt>Centre</dt>
+                  <dd>
+                    {detail.centroid[0].toFixed(5)}, {detail.centroid[1].toFixed(5)}
+                  </dd>
+                </div>
+              )}
+              {(detail.time_begin || detail.time_end) && (
+                <div>
+                  <dt>Time</dt>
+                  <dd>{detail.time_begin ?? detail.time_end}</dd>
+                </div>
+              )}
+              {detail.source_id && (
+                <div>
+                  <dt>KML id</dt>
+                  <dd>{detail.source_id}</dd>
+                </div>
+              )}
+            </dl>
+            {detail.attributes.length > 0 && (
+              <>
+                <h2>Attributes</h2>
+                <table className="attrs">
+                  <tbody>
+                    {detail.attributes.map(([key, value]) => (
+                      <tr key={key}>
+                        <th>{key}</th>
+                        <td>{value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+            {detail.description && (
+              <>
+                <h2>Description</h2>
+                <p className="prose">{detail.description}</p>
+              </>
+            )}
+            <div className="row2">
+              <button className="ghost" onClick={() => zoomToFeature(detail)}>
+                Zoom to
+              </button>
+              <button
+                className="ghost"
+                onClick={() => detail.centroid && setCenter(detail.centroid)}
+                disabled={!detail.centroid}
+              >
+                Centre here
+              </button>
+            </div>
+            {detail.raw_xml && (
+              <details>
+                <summary>
+                  Original markup{detail.raw_xml_truncated ? " (first 20 KB)" : ""}
+                </summary>
+                <pre className="markup">{detail.raw_xml}</pre>
+              </details>
+            )}
+          </aside>
+        )}
         {viewInfo?.truncated && (
           <p className="map-note">
             Showing {viewInfo.returned.toLocaleString()} of{" "}
             {viewInfo.matched.toLocaleString()} features in view — zoom in for the rest.
+          </p>
+        )}
+        {basemap === "offline" && (
+          <p className="map-note bottom">
+            Offline grid — no tiles are requested. Drawing, preview and export work normally.
           </p>
         )}
       </div>

@@ -19,6 +19,8 @@
 //! dataset instead of duplicating it.
 pub mod area;
 pub mod crash;
+pub mod prefs;
+pub mod report;
 pub mod view;
 
 use std::fs::File;
@@ -33,7 +35,7 @@ use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::measure::Totals;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
 use geopoint_core::store::{
-    DatasetId, FeatureId, MapPoint, MapShapes, SearchHit, Store, StoreError,
+    DatasetId, FeatureDetail, FeatureId, MapPoint, MapShapes, SearchHit, Store, StoreError,
 };
 use geopoint_core::validate::{
     validate_clipped_export, validate_dataset_export, DatasetValidationError,
@@ -442,6 +444,11 @@ impl Library {
         limit: usize,
     ) -> Result<Vec<SearchHit>, LibraryError> {
         Ok(self.store.search_features(dataset_id, query, limit)?)
+    }
+
+    /// Everything the inspector shows about one placemark.
+    pub fn feature_detail(&self, feature_id: FeatureId) -> Result<FeatureDetail, LibraryError> {
+        Ok(self.store.feature_detail(feature_id)?)
     }
 
     /// Drawable geometry inside a viewport, simplified and bounded.

@@ -11,6 +11,7 @@ import type {
   AreaSpec,
   Dataset,
   FeatureCollection,
+  FeatureDetail,
   MapView,
   Preview,
   SearchHit,
@@ -403,7 +404,42 @@ function toGeoJson(f: DemoFeature): unknown {
   return {
     type: "Feature",
     geometry: f.geometry,
-    properties: { name: f.name, folder: f.folder },
+    // `id` is what the inspector asks the backend for; the desktop shell puts
+    // the same field on every part it returns.
+    properties: { id: f.id, name: f.name, folder: f.folder },
+  };
+}
+
+/** The demo's answer to a map click, mirroring the desktop command's shape. */
+export function demoFeatureDetail(id: number): FeatureDetail {
+  const f = DEMO_FEATURES.find((x) => x.id === id);
+  if (!f) throw new Error(`feature ${id} does not exist`);
+  const positions = positionsOf(f.geometry);
+  const [w, s, e, n] = bboxOf(positions);
+  const area_m2 = f.geometry.type === "Polygon" ? ringArea(f.geometry.coordinates[0]) : 0;
+  const length_m =
+    f.geometry.type === "LineString"
+      ? lineLength(f.geometry.coordinates)
+      : f.geometry.type === "Polygon"
+        ? f.geometry.coordinates.reduce((sum, ring) => sum + lineLength(ring), 0)
+        : 0;
+  return {
+    id: f.id,
+    dataset_id: demoDatasetId,
+    name: f.name,
+    description: f.description,
+    geom_type: f.geometry.type,
+    folder: f.folder,
+    source_id: null,
+    bbox: [w, s, e, n],
+    centroid: [(w + e) / 2, (s + n) / 2],
+    time_begin: null,
+    time_end: null,
+    area_m2,
+    length_m,
+    attributes: [],
+    raw_xml: null,
+    raw_xml_truncated: false,
   };
 }
 
