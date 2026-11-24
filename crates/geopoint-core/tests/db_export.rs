@@ -234,3 +234,56 @@ fn empty_selection_is_refused() {
     .unwrap_err();
     assert!(format!("{err}").contains("no features selected"), "{err}");
 }
+
+#[test]
+fn clipped_export_drops_geometry_outside_the_region_and_keeps_the_rest() {
+    use geopoint_core::clip::ClipRegion;
+    use geopoint_core::search::Circle;
+
+    let case = setup();
+    let out = case.dir.path().join("clipped.kmz");
+    let region = ClipRegion::from_circle(&Circle {
+        lon: -1.45,
+        lat: 53.45,
+        radius_m: 3000.0,
+    });
+    let report = export_dataset(
+        &case.store,
+        1,
+        &case.source,
+        &out,
+        &DatasetExportOptions {
+            clip: Some(region),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // The far point at 9,19 has no geometry left, so it is reported and gone.
+    assert!(
+        report.clipped_away >= 1,
+        "clipped_away = {}",
+        report.clipped_away
+    );
+    assert!(
+        report.warnings.iter().any(|w| w.contains("omitted")),
+        "{:?}",
+        report.warnings
+    );
+
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+    let name = (0..zip.len())
+        .map(|i| zip.by_index(i).unwrap().name().to_string())
+        .find(|n| n.ends_with(".kml"))
+        .unwrap();
+    let mut kml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name(&name).unwrap(), &mut kml).unwrap();
+
+    assert!(!kml.contains("9.0,19.0"), "far point should be gone");
+    assert!(kml.contains("Inner parcel &amp; shed"), "name must survive");
+    assert!(kml.contains("Ann"), "ExtendedData must survive");
+    assert!(
+        kml.contains("<Polygon>"),
+        "polygon should be clipped, not dropped"
+    );
+}

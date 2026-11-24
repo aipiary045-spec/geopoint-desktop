@@ -9,6 +9,7 @@ use std::path::Path;
 
 use crate::export::ExportError;
 use crate::kmz;
+use crate::store::{DatasetId, Store};
 use crate::tree::{Document, Feature};
 
 #[derive(Debug, Default)]
@@ -233,3 +234,79 @@ mod db_validate {
 }
 
 pub use db_validate::{validate_dataset_export, DatasetValidationError};
+
+/// Validate a clipped export by re-importing it and checking every coordinate
+/// lies inside the clip region.
+///
+/// A clipped export cannot be compared feature-for-feature with the source: its
+/// geometry is meant to differ. What must hold is that the file re-imports
+/// cleanly and that nothing outside the region survived.
+pub fn validate_clipped_export(
+    store: &Store,
+    dataset_id: DatasetId,
+    output: &Path,
+    scratch: &Path,
+    region: &crate::clip::ClipRegion,
+) -> Result<ValidationReport, ExportError> {
+    std::fs::create_dir_all(scratch)?;
+    let db = scratch.join("clipped-check.db");
+    let _ = std::fs::remove_file(&db);
+    let mut check = Store::open(&db)?;
+    let report = crate::ingest::ingest(
+        output,
+        &mut check,
+        scratch,
+        "clipped",
+        &crate::kmz::ArchiveLimits::default(),
+    )?;
+
+    let mut mismatches = Vec::new();
+    let features = check.export_features(report.dataset_id, None)?;
+    let mut checked = 0usize;
+    // Rounding coordinates to nine decimals can put a boundary point a hair
+    // outside the ring; that is not a clipping failure.
+    let tolerance = 1e-7;
+    for f in &features {
+        let Some(raw) = &f.raw_xml else { continue };
+        for point in coordinates_in(raw) {
+            checked += 1;
+            if !region.contains_near(point, tolerance) && mismatches.len() < 20 {
+                mismatches.push(format!(
+                    "feature {} has a point outside the clip region: {:.9},{:.9}",
+                    f.id, point.lon, point.lat
+                ));
+            }
+        }
+    }
+    if report.features == 0 {
+        mismatches.push("the clipped export contains no features".to_string());
+    }
+    if checked == 0 {
+        mismatches.push("the clipped export contains no coordinates to check".to_string());
+    }
+    Ok(ValidationReport {
+        ok: mismatches.is_empty(),
+        source_features: store.feature_count(dataset_id)? as usize,
+        exported_features: report.features,
+        mismatches,
+    })
+}
+
+fn coordinates_in(raw: &str) -> Vec<crate::search::Point> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = raw[cursor..].find("<coordinates") {
+        let start = cursor + rel;
+        let Some(gt) = raw[start..].find('>') else {
+            break;
+        };
+        let text_start = start + gt + 1;
+        let text_end = raw[text_start..]
+            .find("</coordinates>")
+            .map(|i| text_start + i)
+            .unwrap_or(raw.len());
+        out.extend(crate::search::parse_coords(&raw[text_start..text_end]));
+        cursor = text_end;
+    }
+    out
+}

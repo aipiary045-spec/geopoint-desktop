@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use geopoint_app::Library;
+use geopoint_core::clip::ClipRegion;
 use geopoint_core::search::Circle;
 
 const KML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -197,4 +198,40 @@ fn corrupted_archive_does_not_leave_an_original_behind() {
         lib.datasets().unwrap().is_empty(),
         "no dataset should exist"
     );
+}
+
+#[test]
+fn clipped_export_keeps_only_what_is_inside_the_region() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = source(dir.path());
+    let root = dir.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, Some("Sheds")).unwrap();
+
+    // Shed A sits at 0,0; Shed B is 0.2 degrees away, far outside 500 m.
+    let region = ClipRegion::from_circle(&Circle {
+        lon: 0.0,
+        lat: 0.0,
+        radius_m: 500.0,
+    });
+    let out = root.join("exports").join("clipped.kmz");
+    let summary = lib
+        .export_with_clip(imported.dataset_id, None, &out, None, Some(region))
+        .unwrap();
+
+    assert_eq!(summary.features, 1, "only Shed A has geometry inside");
+    assert!(
+        summary.validation_ok,
+        "clipped export must pass containment validation: {:?}",
+        summary.mismatches
+    );
+    assert!(
+        summary.warnings.iter().any(|w| w.contains("omitted")),
+        "{:?}",
+        summary.warnings
+    );
+    assert!(out.is_file());
+
+    // The original is untouched and still holds both features.
+    assert_eq!(lib.datasets().unwrap()[0].features, 2);
 }

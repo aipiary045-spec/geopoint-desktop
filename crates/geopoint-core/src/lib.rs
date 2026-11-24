@@ -4,6 +4,7 @@
 //! highest-risk logic (untrusted KMZ ingest, lossless preservation, subset
 //! export) can be tested head-lessly on any platform.
 
+pub mod clip;
 pub mod export;
 pub mod ingest;
 pub mod kmz;

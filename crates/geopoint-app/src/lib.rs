@@ -21,12 +21,15 @@ use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
+use geopoint_core::clip::ClipRegion;
 use geopoint_core::export::{export_dataset, DatasetExportOptions, ExportError};
 use geopoint_core::ingest::{ingest, IngestError};
 use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
 use geopoint_core::store::{DatasetId, FeatureId, Store, StoreError};
-use geopoint_core::validate::{validate_dataset_export, DatasetValidationError};
+use geopoint_core::validate::{
+    validate_clipped_export, validate_dataset_export, DatasetValidationError,
+};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, thiserror::Error)]
@@ -231,6 +234,22 @@ impl Library {
         output: &Path,
         provenance: Option<String>,
     ) -> Result<ExportSummary, LibraryError> {
+        self.export_with_clip(dataset_id, feature_ids, output, provenance, None)
+    }
+
+    /// Export, optionally cutting geometry to `clip` (ADR-021).
+    ///
+    /// A clipped export is validated differently: its geometry is meant to
+    /// differ, so the check is that the file re-imports and that no coordinate
+    /// outside the region survived.
+    pub fn export_with_clip(
+        &self,
+        dataset_id: DatasetId,
+        feature_ids: Option<Vec<FeatureId>>,
+        output: &Path,
+        provenance: Option<String>,
+        clip: Option<ClipRegion>,
+    ) -> Result<ExportSummary, LibraryError> {
         let sha = self
             .store
             .dataset_sha(dataset_id)?
@@ -248,16 +267,23 @@ impl Library {
                 feature_ids: feature_ids.clone(),
                 document_name: None,
                 provenance,
+                clip: clip.clone(),
             },
         )?;
 
-        let validation = validate_dataset_export(
-            &self.store,
-            dataset_id,
-            output,
-            &self.root.join("scratch").join("verify"),
-            feature_ids.as_deref(),
-        )?;
+        let scratch = self.root.join("scratch").join("verify");
+        let validation = match &clip {
+            Some(region) => {
+                validate_clipped_export(&self.store, dataset_id, output, &scratch, region)?
+            }
+            None => validate_dataset_export(
+                &self.store,
+                dataset_id,
+                output,
+                &scratch,
+                feature_ids.as_deref(),
+            )?,
+        };
 
         Ok(ExportSummary {
             output: output.to_path_buf(),

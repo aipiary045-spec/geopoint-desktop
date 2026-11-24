@@ -42,6 +42,8 @@ pub struct ExportReport {
     pub resources: Vec<ResourceEntry>,
     pub warnings: Vec<String>,
     pub output_bytes: u64,
+    /// Features dropped because clipping removed all of their geometry.
+    pub clipped_away: usize,
     pub source_sha256: String,
     pub source_unchanged: bool,
 }
@@ -56,10 +58,16 @@ pub enum ExportError {
     Zip(#[from] zip::result::ZipError),
     #[error("no features selected")]
     EmptySelection,
+    #[error(
+        "clipping removed all selected geometry; the selection may lie outside the clip region"
+    )]
+    ClipRemovedEverything,
     #[error("the original archive changed during export")]
     SourceModified,
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),
+    #[error(transparent)]
+    Ingest(#[from] crate::ingest::IngestError),
 }
 
 const OVERLAYS: &[&str] = &["GroundOverlay", "ScreenOverlay", "PhotoOverlay"];
@@ -621,6 +629,8 @@ mod db_export {
         pub document_name: Option<String>,
         /// Free text placed in `<description>` on the output Document.
         pub provenance: Option<String>,
+        /// Cut geometry to this region instead of exporting it whole (ADR-021).
+        pub clip: Option<crate::clip::ClipRegion>,
     }
 
     /// One direct child of a container, in source order.
@@ -648,9 +658,50 @@ mod db_export {
         let source_before = hash_file(archive)?;
         let mut warnings: Vec<String> = Vec::new();
 
-        let features = store.export_features(dataset_id, opts.feature_ids.as_deref())?;
+        let mut features = store.export_features(dataset_id, opts.feature_ids.as_deref())?;
         if features.is_empty() {
             return Err(ExportError::EmptySelection);
+        }
+
+        // Clipping rewrites each placemark's geometry in place and drops the
+        // features that end up with none, so the output never carries an empty
+        // Placemark that Google Earth would show as a phantom entry.
+        let mut clipped_away = 0usize;
+        let mut kept_whole = 0usize;
+        if let Some(region) = &opts.clip {
+            let mut kept = Vec::with_capacity(features.len());
+            for mut f in features {
+                match &f.raw_xml {
+                    Some(raw) => {
+                        let outcome = crate::clip::clip_placemark(raw, region);
+                        if outcome.unclipped > 0 {
+                            kept_whole += 1;
+                        }
+                        match outcome.xml {
+                            Some(xml) => {
+                                f.raw_xml = Some(xml);
+                                kept.push(f);
+                            }
+                            None => clipped_away += 1,
+                        }
+                    }
+                    None => kept.push(f),
+                }
+            }
+            features = kept;
+            if features.is_empty() {
+                return Err(ExportError::ClipRemovedEverything);
+            }
+            if kept_whole > 0 {
+                warnings.push(format!(
+                    "{kept_whole} feature(s) contain geometry that cannot be clipped (models or gx tracks) and were kept whole"
+                ));
+            }
+            if clipped_away > 0 {
+                warnings.push(format!(
+                    "{clipped_away} feature(s) had no geometry left inside the region and were omitted"
+                ));
+            }
         }
         let folder_rows = store.folder_rows(dataset_id)?;
         let styles = store.style_rows(dataset_id)?;
@@ -840,6 +891,7 @@ mod db_export {
                 .collect(),
             warnings,
             output_bytes,
+            clipped_away,
             source_sha256: source_after,
             source_unchanged: true,
         })

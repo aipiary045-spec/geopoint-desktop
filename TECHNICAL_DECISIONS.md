@@ -556,6 +556,23 @@ count, interpolates altitude linearly along clipped edges, preserves all feature
 default) tags output with `<Data name="GeoPoint:Clipped">` so a Google Earth reader can tell the
 geometry is not the source geometry. Original vs clipped area/length are both reported.
 
+**Implementation status (2026-11-24).** The first implementation ships the cut itself, not every
+promise above:
+
+* Clipping runs in lon/lat degrees against a convex region (a circle is polygonised to a 96-gon),
+  not in LAEA. At city and regional scales the difference is below the precision of the source
+  data; a projected implementation is still wanted for continental or polar regions.
+* Coordinates are written with 9 decimals, not 7.
+* Altitude is **not** interpolated: regenerated geometry carries lon/lat only, so a clipped 3D
+  feature loses its heights. This is a known data loss and is documented in the export notes.
+* Output is **not** tagged `GeoPoint:Clipped` yet. Nothing in the file marks it as clipped; the
+  application reports `clipped_away` and warnings in the export summary instead.
+* Area/length reporting is not implemented.
+
+Concave regions are refused with an error rather than clipped incorrectly, because
+Sutherland–Hodgman is only valid for convex clip regions. `Model` and `gx:Track` are kept whole and
+counted in a warning.
+
 **Consequences.** Users get the analytic result without losing the option of the complete parcel
 later; two exports of the same selection can differ, and the report says which mode produced each.
 Costs: clipped vertices have no original precision to preserve (so "byte-identical" guarantees apply

@@ -16,7 +16,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v3 index, ZIP safety limits, capability report. 100k features: 69 MB peak, 5.0 s; 400k: 258 MB, 21 s. No real KMZ has been tested. |
 | 3 | Map, dataset layers, feature inspection | **Not started** |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
-| 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Partial** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; clip-to-region not implemented |
+| 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Not started** — attributes are indexed, but there is no UI and no measurement code |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Not started** |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — requires a Windows machine |
@@ -655,3 +655,26 @@ cannot display, filter or edit it", which is the honest framing.
 
 **Tests:** 58 pass (14 unit, 9 streaming ingest, 7 selection, 3 database export, 12 subset export,
 6 hostile archive, 7 library).
+
+### 2026-11-24 (clipping) — Phase 4B's optional cut-to-area mode
+
+Clipping is opt-in: `DatasetExportOptions::clip` defaults to `None`, so the normal export still
+carries whole geometries. When set, each placemark's geometry is rewritten in place and everything
+else in that placemark — name, description, `ExtendedData`, styles — is left byte for byte as it was.
+
+* Lines are cut to the inside runs; a line that leaves and re-enters becomes a `MultiGeometry` of
+  `LineString`s.
+* Polygons are clipped with Sutherland–Hodgman, keeping holes that intersect the region.
+* Points outside the region are dropped, and a feature whose geometry all falls outside is omitted
+  and counted (`ExportReport::clipped_away`) instead of becoming an empty Placemark.
+* `Model` and `gx:Track` are kept whole and counted in a warning: cutting them would mean inventing
+  geometry.
+* The region must be convex. A circle is polygonised to a 96-gon; a hand-drawn concave ring is
+  refused with an error rather than clipped incorrectly.
+
+A clipped export cannot be checked feature-for-feature, so `validate_clipped_export` re-imports the
+file and verifies that **every coordinate lies inside the region** (1e-7° tolerance for nine-decimal
+rounding) and that it still contains features.
+
+Known limitations: clipped geometry loses altitude and per-geometry hints (`altitudeMode`,
+`extrude`, `tessellate`) because it is regenerated; only convex regions are supported.
