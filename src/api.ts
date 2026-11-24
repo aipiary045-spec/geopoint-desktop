@@ -14,6 +14,13 @@ export interface Dataset {
   styles: number;
   bounds: [number, number, number, number] | null;
   unsupported: [string, number][];
+  archive_bytes: number;
+}
+
+export interface Storage {
+  index_bytes: number;
+  originals_bytes: number;
+  datasets: number;
 }
 
 export interface Totals {
@@ -141,6 +148,19 @@ export async function searchFeatures(
   return invoke<SearchHit[]>("search_features", { datasetId, query, limit });
 }
 
+export async function deleteDataset(
+  datasetId: number,
+  deleteOriginal: boolean,
+): Promise<void> {
+  guard();
+  return invoke<void>("delete_dataset", { datasetId, deleteOriginal });
+}
+
+export async function storageStats(): Promise<Storage | null> {
+  if (!isDesktop) return null;
+  return invoke<Storage>("storage_stats");
+}
+
 export async function mapShapes(
   datasetId: number,
   bbox: [number, number, number, number],
@@ -163,6 +183,14 @@ export function formatArea(m2: number): string {
   if (m2 < 10_000) return `${m2.toFixed(0)} m²`;
   if (m2 < 1_000_000) return `${(m2 / 10_000).toFixed(2)} ha`;
   return `${(m2 / 1_000_000).toFixed(2)} km²`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 MB";
+  const mb = bytes / 1_048_576;
+  if (mb < 1) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
 }
 
 export function formatLength(m: number): string {

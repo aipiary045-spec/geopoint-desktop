@@ -1072,3 +1072,39 @@ quad, rotation, antimeridian both sides and not the rest of the world, incomplet
 markup verbatim) and 2 app tests in `crates/geopoint-app/tests/overlays.rs` (preview and validated
 export keeping `<LatLonBox>`/`<Icon>`, and an outside overlay staying out). clippy `-D warnings` and
 `fmt --check` clean. Not verified: Windows, Google Earth, a real KMZ.
+
+### 2026-11-24 (disk lifecycle) — nothing is left behind, and datasets can be removed
+
+First slice of the ship checklist: the disk-honesty items. These were the ways the app quietly cost
+users gigabytes.
+
+* **The decoded KML is deleted.** `ingest` now returns an `ExtractedKml` guard that removes the
+  temporary copy when it drops — after the memory map is released, which matters on Windows where an
+  open file cannot be deleted. A bare `.kml` is marked permanent and never touched. A failed decode
+  removes its partial file too.
+* **Scratch is disposable.** `Library` clears `scratch/` on open (crash leftovers), after a successful
+  import, and after export validation — including when validation fails, since the verification index
+  can be as large as the export.
+* **Datasets can be deleted.** `Store::delete_dataset` clears every derived table explicitly: the R*Tree
+  rows, geometry, attributes, folder items, document items, styles, unsupported counts, features and
+  folders, then rebuilds FTS5 (external-content entries would otherwise survive and be matched through a
+  reused rowid on the next import). `foreign_keys` is off for this connection, so no cascade was
+  protecting anything.
+* **The stored original is a separate decision.** `Library::delete_dataset(id, delete_original)` keeps
+  the archive by default; deleting it is allowed only when no dataset still refers to those bytes.
+  `VACUUM` runs best-effort afterwards so the file actually shrinks.
+* **Storage is reported honestly.** `Library::storage()` returns index bytes (database + WAL + shared
+  memory), originals bytes and dataset count; each dataset carries its archive size. The panel shows both,
+  and a "×" button removes a dataset with two confirmations: remove from the library, then optionally
+  delete the stored original.
+
+Tests: `cargo test --workspace` **152 passed** (was 143). Three core tests in
+`crates/geopoint-core/tests/delete_dataset.rs` (all derived rows gone, other dataset untouched, no
+duplicate search hit after re-import with a reused rowid, missing dataset reported) and six app tests in
+`crates/geopoint-app/tests/deletion.rs` (scratch empty after import, storage sizes, delete keeping the
+original and re-importing from it, delete with the original, unknown id, bare KML source untouched).
+`npm run build`, clippy `-D warnings` and `fmt --check` pass.
+
+Not verified here: `src-tauri` was not compiled (no GTK on this VM) and the new panel controls were not
+looked at in a browser or the desktop window. The async/progress work, tile-source decision, signing and
+Windows CI from the checklist are still open.

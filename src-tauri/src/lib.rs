@@ -61,6 +61,14 @@ struct DatasetDto {
     styles: i64,
     bounds: Option<(f64, f64, f64, f64)>,
     unsupported: Vec<(String, i64)>,
+    archive_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct StorageDto {
+    index_bytes: u64,
+    originals_bytes: u64,
+    datasets: usize,
 }
 
 #[derive(Serialize)]
@@ -152,8 +160,31 @@ fn list_datasets(state: State<'_, AppState>) -> Result<Vec<DatasetDto>, String> 
             styles: d.styles,
             bounds: d.bounds,
             unsupported: d.unsupported,
+            archive_bytes: d.archive_bytes,
         })
         .collect())
+}
+
+/// Remove a dataset from the index, optionally with its stored original.
+#[tauri::command]
+fn delete_dataset(
+    state: State<'_, AppState>,
+    dataset_id: i64,
+    delete_original: bool,
+) -> Result<(), String> {
+    let mut lib = state.library.lock().map_err(err)?;
+    lib.delete_dataset(dataset_id, delete_original).map_err(err)
+}
+
+#[tauri::command]
+fn storage_stats(state: State<'_, AppState>) -> Result<StorageDto, String> {
+    let lib = state.library.lock().map_err(err)?;
+    let s = lib.storage().map_err(err)?;
+    Ok(StorageDto {
+        index_bytes: s.index_bytes,
+        originals_bytes: s.originals_bytes,
+        datasets: s.datasets,
+    })
 }
 
 #[tauri::command]
@@ -311,7 +342,9 @@ pub fn run() {
             preview_area,
             export_area,
             map_shapes,
-            search_features
+            search_features,
+            delete_dataset,
+            storage_stats
         ])
         .run(tauri::generate_context!())
         .expect("error while running GeoPoint");

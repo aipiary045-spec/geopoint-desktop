@@ -14,9 +14,13 @@ import {
   isDesktop,
   listDatasets,
   SearchHit,
+  Storage,
+  deleteDataset,
+  formatBytes,
   mapShapes,
   previewArea,
   searchFeatures,
+  storageStats,
 } from "./api";
 
 type Mode = "circle" | "draw";
@@ -80,6 +84,7 @@ export default function App() {
   const [status, setStatus] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [storage, setStorage] = useState<Storage | null>(null);
   const [viewInfo, setViewInfo] = useState<{
     matched: number;
     returned: number;
@@ -395,7 +400,9 @@ export default function App() {
     try {
       const list = await listDatasets();
       setDatasets(list);
-      if (selected === null && list.length > 0) setSelected(list[0].id);
+      setStorage(await storageStats());
+      if (list.length === 0) setSelected(null);
+      else if (selected === null) setSelected(list[0].id);
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     }
@@ -419,6 +426,46 @@ export default function App() {
         await refreshDatasets();
         setSelected(imported.dataset_id);
       }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onDelete = async (dataset: Dataset) => {
+    if (!isDesktop || busy !== null) return;
+    const proceed = window.confirm(
+      `Remove "${dataset.name}" from the library?\n\n` +
+        "The stored original KMZ is kept, so it can be indexed again later.",
+    );
+    if (!proceed) return;
+    const dropOriginal =
+      dataset.archive_bytes > 0 &&
+      window.confirm(
+        `Also delete the stored original (${formatBytes(dataset.archive_bytes)})?\n\n` +
+          "Cancel keeps it, and that is the safer choice.",
+      );
+    setBusy("Removing…");
+    setStatus(null);
+    try {
+      await deleteDataset(dataset.id, dropOriginal);
+      if (selected === dataset.id) {
+        selectedRef.current = null;
+        setSelected(null);
+        setPreview(null);
+        setResult(null);
+        setHits([]);
+        setViewInfo(null);
+        setSource("features", empty());
+      }
+      await refreshDatasets();
+      setStatus(
+        `Removed ${dataset.name}` +
+          (dropOriginal
+            ? " and its stored original."
+            : "; the stored original is still there."),
+      );
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     } finally {
@@ -501,9 +548,15 @@ export default function App() {
         {datasets.length > 0 && (
           <section>
             <h2>Datasets</h2>
+            {storage && (
+              <p className="hint">
+                Index {formatBytes(storage.index_bytes)} · stored originals{" "}
+                {formatBytes(storage.originals_bytes)}
+              </p>
+            )}
             <ul className="datasets">
               {datasets.map((d) => (
-                <li key={d.id}>
+                <li key={d.id} className="dataset-row">
                   <button
                     className={d.id === selected ? "row active" : "row"}
                     onClick={() => setSelected(d.id)}
@@ -511,9 +564,21 @@ export default function App() {
                     <strong>{d.name}</strong>
                     <span>
                       {d.features.toLocaleString()} features · {d.folders} folders
+                      {d.archive_bytes > 0 && ` · ${formatBytes(d.archive_bytes)}`}
                       {d.unsupported.length > 0 && ` · ${d.unsupported.length} unsupported`}
                     </span>
                   </button>
+                  {isDesktop && (
+                    <button
+                      className="danger"
+                      onClick={() => void onDelete(d)}
+                      disabled={busy !== null}
+                      title={`Remove ${d.name} from the library`}
+                      aria-label={`Remove ${d.name} from the library`}
+                    >
+                      ×
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>

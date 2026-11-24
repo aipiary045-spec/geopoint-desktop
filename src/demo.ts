@@ -394,6 +394,7 @@ export function demoDatasets(): Dataset[] {
       styles: 0,
       bounds: DEMO_BOUNDS,
       unsupported: [],
+      archive_bytes: 0,
     },
   ];
 }

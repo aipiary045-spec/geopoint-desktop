@@ -244,8 +244,8 @@ pub fn ingest(
     name: &str,
     limits: &ArchiveLimits,
 ) -> Result<IngestReport, IngestError> {
-    let kml_path = extract_kml(source, scratch, limits)?;
-    let file = File::open(&kml_path)?;
+    let extracted = extract_kml(source, scratch, limits)?;
+    let file = File::open(&extracted.path)?;
     let len = file.metadata()?.len();
     // Safety: read-only mapping, validated as UTF-8 immediately below before
     // any slice of it is used.
@@ -1025,13 +1025,31 @@ fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
     }
 }
 
+/// A decoded KML on disk.
+///
+/// A temporary copy is removed when this is dropped, after the reader has
+/// released it (important on Windows, where an open file cannot be deleted).
+/// A bare `.kml` source is the user's own file and is never temporary.
+struct ExtractedKml {
+    path: PathBuf,
+    temporary: bool,
+}
+
+impl Drop for ExtractedKml {
+    fn drop(&mut self) {
+        if self.temporary {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Decompress the KML document into `scratch`, enforcing the size ceiling while
 /// writing so a lying header cannot bypass it.
 fn extract_kml(
     source: &Path,
     scratch: &Path,
     limits: &ArchiveLimits,
-) -> Result<PathBuf, IngestError> {
+) -> Result<ExtractedKml, IngestError> {
     let mut magic = [0u8; 4];
     let mut probe = File::open(source)?;
     let is_zip = matches!(probe.read_exact(&mut magic), Ok(()) if &magic == b"PK\x03\x04");
@@ -1046,7 +1064,10 @@ fn extract_kml(
         if claims_kmz {
             return Err(KmzError::NotArchive.into());
         }
-        return Ok(source.to_path_buf());
+        return Ok(ExtractedKml {
+            path: source.to_path_buf(),
+            temporary: false,
+        });
     }
 
     let mut archive = zip::ZipArchive::new(File::open(source)?)?;
@@ -1058,6 +1079,21 @@ fn extract_kml(
     let out = scratch.join("doc.kml");
     let mut writer = File::create(&out)?;
 
+    if let Err(e) = write_decoded_kml(&mut entry, &mut writer) {
+        // A failed decode must not leave a partial document behind.
+        let _ = std::fs::remove_file(&out);
+        return Err(e);
+    }
+    writer.sync_all()?;
+    Ok(ExtractedKml {
+        path: out,
+        temporary: true,
+    })
+}
+
+/// Copy the decoded KML entry to disk, enforcing the size ceiling while
+/// writing so a lying header cannot bypass it.
+fn write_decoded_kml(entry: &mut impl Read, writer: &mut File) -> Result<(), IngestError> {
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
@@ -1073,6 +1109,5 @@ fn extract_kml(
         }
         writer.write_all(&buf[..n])?;
     }
-    writer.sync_all()?;
-    Ok(out)
+    Ok(())
 }

@@ -118,6 +118,8 @@ pub enum StoreError {
     Db(#[from] rusqlite::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("dataset {0} does not exist")]
+    DatasetMissing(DatasetId),
 }
 
 /// One row of the feature table, as returned by spatial queries.
@@ -1078,11 +1080,75 @@ impl Store {
     }
 
     pub fn dataset_sha(&self, dataset_id: DatasetId) -> Result<Option<String>, StoreError> {
-        Ok(self.conn.query_row(
+        match self.conn.query_row(
             "SELECT archive_sha256 FROM dataset WHERE id = ?1",
             params![dataset_id],
             |r| r.get(0),
-        )?)
+        ) {
+            Ok(sha) => Ok(sha),
+            // A missing dataset is a normal answer here; callers that need to
+            // distinguish it check the dataset itself.
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Delete a dataset and everything derived from it.
+    ///
+    /// `foreign_keys` stays off for this connection, and the R*Tree and FTS
+    /// tables have no foreign keys at all, so every dependent table is cleared
+    /// explicitly instead of trusting a cascade. The stored original is the
+    /// application layer's business: this only touches the index.
+    pub fn delete_dataset(&mut self, dataset_id: DatasetId) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM feature_bbox WHERE id IN
+               (SELECT id FROM feature WHERE dataset_id = ?1)",
+            params![dataset_id],
+        )?;
+        for table in ["geometry", "attribute"] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE feature_id IN
+                       (SELECT id FROM feature WHERE dataset_id = ?1)"
+                ),
+                params![dataset_id],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM folder_item WHERE folder_id IN
+               (SELECT id FROM folder WHERE dataset_id = ?1)",
+            params![dataset_id],
+        )?;
+        for table in [
+            "document_item",
+            "style",
+            "unsupported_element",
+            "feature",
+            "folder",
+        ] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE dataset_id = ?1"),
+                params![dataset_id],
+            )?;
+        }
+        let removed = tx.execute("DELETE FROM dataset WHERE id = ?1", params![dataset_id])?;
+        if removed == 0 {
+            return Err(StoreError::DatasetMissing(dataset_id));
+        }
+        // Rebuild rather than delete per row: the table is external content, so
+        // stale index entries would otherwise outlive their rows and reuse a
+        // rowid on the next import.
+        tx.execute("INSERT INTO feature_fts(feature_fts) VALUES('rebuild')", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reclaim file space released by deletions. This rewrites the database,
+    /// so callers keep it off an interactive path when they can.
+    pub fn vacuum(&self) -> Result<(), StoreError> {
+        self.conn.execute_batch("VACUUM")?;
+        Ok(())
     }
 
     pub fn folder_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {

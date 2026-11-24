@@ -82,6 +82,16 @@ pub struct DatasetInfo {
     pub sha256: Option<String>,
     pub bounds: Option<(f64, f64, f64, f64)>,
     pub unsupported: Vec<(String, i64)>,
+    /// Size of the stored original, so the UI can say what deleting frees.
+    pub archive_bytes: u64,
+}
+
+/// Disk use of the library, for an honest "what is this costing me" line.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StorageInfo {
+    pub index_bytes: u64,
+    pub originals_bytes: u64,
+    pub datasets: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -107,8 +117,12 @@ pub struct Library {
 impl Library {
     /// Open (or create) a library at `root`.
     pub fn open(root: &Path) -> Result<Self, LibraryError> {
+        // Scratch is disposable: drop anything a crash left behind so a stopped
+        // import cannot cost gigabytes forever.
+        let scratch = root.join("scratch");
+        let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(root.join("originals"))?;
-        std::fs::create_dir_all(root.join("scratch"))?;
+        std::fs::create_dir_all(&scratch)?;
         std::fs::create_dir_all(root.join("exports"))?;
         let store = Store::open(&root.join("library.db"))?;
         Ok(Self {
@@ -176,6 +190,7 @@ impl Library {
             &ArchiveLimits::default(),
         )?;
         self.store.set_archive_sha(report.dataset_id, &sha)?;
+        self.clean_scratch()?;
 
         // Integrity check: the stored copy must still hash to what we recorded.
         let stored_sha = hash_file(&stored)?;
@@ -201,6 +216,12 @@ impl Library {
     pub fn datasets(&self) -> Result<Vec<DatasetInfo>, LibraryError> {
         let mut out = Vec::new();
         for (id, name, features, sha) in self.store.list_datasets()? {
+            let archive_bytes = sha
+                .as_deref()
+                .and_then(|s| self.find_original(s))
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
             out.push(DatasetInfo {
                 id,
                 name,
@@ -210,9 +231,68 @@ impl Library {
                 sha256: sha,
                 bounds: self.store.dataset_bounds(id)?,
                 unsupported: self.store.unsupported(id)?,
+                archive_bytes,
             });
         }
         Ok(out)
+    }
+
+    /// Disk use of the whole library.
+    pub fn storage(&self) -> Result<StorageInfo, LibraryError> {
+        let mut index_bytes = 0;
+        for name in ["library.db", "library.db-wal", "library.db-shm"] {
+            if let Ok(meta) = std::fs::metadata(self.root.join(name)) {
+                if meta.is_file() {
+                    index_bytes += meta.len();
+                }
+            }
+        }
+        let mut originals_bytes = 0;
+        for entry in std::fs::read_dir(self.root.join("originals"))?.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    originals_bytes += meta.len();
+                }
+            }
+        }
+        Ok(StorageInfo {
+            index_bytes,
+            originals_bytes,
+            datasets: self.store.list_datasets()?.len(),
+        })
+    }
+
+    /// Remove a dataset from the index, and optionally its stored original.
+    ///
+    /// The original is the user's data, so keeping it is the default: the
+    /// dataset can be re-imported from it. Deleting it is only safe once no
+    /// other dataset refers to the same bytes, which deduplication normally
+    /// guarantees but is checked anyway.
+    pub fn delete_dataset(
+        &mut self,
+        dataset_id: DatasetId,
+        delete_original: bool,
+    ) -> Result<(), LibraryError> {
+        let sha = self.store.dataset_sha(dataset_id)?;
+        self.store.delete_dataset(dataset_id)?;
+        if delete_original {
+            if let Some(sha) = sha {
+                if self.store.dataset_by_sha(&sha)?.is_none() {
+                    if let Some(path) = self.find_original(&sha) {
+                        match std::fs::remove_file(&path) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
+                }
+            }
+        }
+        // Reclaiming space is best effort: the rows are already gone, and a
+        // locked database must not turn a successful delete into an error.
+        let _ = self.store.vacuum();
+        self.clean_scratch()?;
+        Ok(())
     }
 
     /// Search this dataset's feature names and descriptions.
@@ -328,7 +408,8 @@ impl Library {
         let scratch = self.root.join("scratch").join("verify");
         let validation = match &clip {
             Some(region) => {
-                validate_clipped_export(&self.store, dataset_id, output, &scratch, region)?
+                validate_clipped_export(&self.store, dataset_id, output, &scratch, region)
+                    .map_err(LibraryError::from)
             }
             None => validate_dataset_export(
                 &self.store,
@@ -336,8 +417,14 @@ impl Library {
                 output,
                 &scratch,
                 feature_ids.as_deref(),
-            )?,
+            )
+            .map_err(LibraryError::from),
         };
+        // Validation writes a whole re-imported index; its only purpose is the
+        // report we are about to read, so it must not stay on disk — even when
+        // validation itself failed.
+        self.clean_scratch()?;
+        let validation = validation?;
 
         Ok(ExportSummary {
             output: output.to_path_buf(),
@@ -376,6 +463,14 @@ impl Library {
             .filter(|e| e == "kmz" || e == "kml")
             .unwrap_or_else(|| "kmz".to_string());
         self.root.join("originals").join(format!("{sha}.{ext}"))
+    }
+
+    /// Remove and recreate the disposable working directory.
+    fn clean_scratch(&self) -> Result<(), LibraryError> {
+        let scratch = self.root.join("scratch");
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(scratch)?;
+        Ok(())
     }
 
     fn find_original(&self, sha: &str) -> Option<PathBuf> {
