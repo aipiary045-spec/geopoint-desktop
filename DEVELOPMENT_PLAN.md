@@ -41,6 +41,7 @@ by `crates/geopoint-app/tests/area.rs`:
 | A file Google Earth can open | written as a standalone `.kmz` with `doc.kml` and resources at their original paths | `has_entry(&out, "files/icon.png")` |
 | Proof it is intact | re-imported and diffed before the summary returns | `summary.validation_ok` |
 | Nothing left to guess | `NothingSelected` when the area is empty; `clipped_away` and warnings when clipping removes geometry | `an_area_with_nothing_in_it_says_so` |
+| Know before writing | `preview_area` returns the exact count plus up to five names and an unnamed count, writing no file | `a_preview_counts_the_area_and_names_a_few_features`, `a_preview_caps_the_sample_and_counts_unnamed_features` |
 
 **The one decision the user must make:** features that *cross* the boundary. `ExportMode::WholeFeatures`
 (default) keeps them complete, so the file can contain geometry slightly outside the area — no data is
@@ -718,3 +719,15 @@ selected count alongside the export summary.
 The new test suite asserts the preservation promise category by category — name, CDATA description,
 `styleUrl`, `ExtendedData`, style definition, ancestor folder, nested folder, folder description and the
 `files/icon.png` resource — and asserts that a feature outside the area does not appear at all.
+
+### 2026-11-24 (selection preview) — what an area would export, before it exports
+
+`Library::preview_area(dataset, area)` returns `AreaPreview { count, sample, unnamed }`: the exact
+number of features the area selects, up to five names sorted for stable display, and how many of the
+selected features have no name. It writes nothing.
+
+Two deliberate choices: an empty area is `count: 0`, not an error, because the user is normally still
+dragging; and the preview reads names through `Store::feature_names`, a name-only query, rather than
+`export_features`, which would load every `raw_xml` in a wide area just to label five rows.
+
+**Tests:** 86 pass (8 area, 8 library, 11 clipping, 18 selection/geometry, plus the core suites).

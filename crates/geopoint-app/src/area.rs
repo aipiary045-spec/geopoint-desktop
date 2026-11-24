@@ -43,10 +43,29 @@ pub struct AreaExport {
     pub summary: ExportSummary,
 }
 
+/// How many features an area would select, and a few of their names.
+///
+/// This is what the map shows while the user drags a radius: it answers
+/// "how much would this export?" without writing a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AreaPreview {
+    /// Exact number of features the area selects.
+    pub count: usize,
+    /// Up to [`PREVIEW_SAMPLE`] names, sorted so repeated previews match.
+    pub sample: Vec<String>,
+    /// Selected features that have no name; counted, but not sampled.
+    pub unnamed: usize,
+}
+
+/// How many names a preview returns.
+pub const PREVIEW_SAMPLE: usize = 5;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AreaError {
     #[error(transparent)]
     Library(#[from] LibraryError),
+    #[error(transparent)]
+    Store(#[from] geopoint_core::store::StoreError),
     #[error("no features fall inside the selected area")]
     NothingSelected,
     #[error("the selected area cannot be clipped: {0}")]
@@ -90,6 +109,44 @@ impl Library {
             selected: ids.len(),
             mode,
             summary,
+        })
+    }
+
+    /// Report what an area would select, without writing anything.
+    ///
+    /// An area with nothing in it is a normal answer here, not an error: the
+    /// user is usually still dragging.
+    pub fn preview_area(
+        &self,
+        dataset_id: DatasetId,
+        area: &Area,
+    ) -> Result<AreaPreview, AreaError> {
+        let ids = match area {
+            Area::Circle(circle) => self.select_circle(dataset_id, circle, usize::MAX)?,
+            Area::Polygon(ring) => self.select_polygon(dataset_id, ring, usize::MAX)?,
+        };
+        if ids.is_empty() {
+            return Ok(AreaPreview {
+                count: 0,
+                sample: Vec::new(),
+                unnamed: 0,
+            });
+        }
+
+        let mut unnamed = 0usize;
+        let mut names: Vec<String> = Vec::new();
+        for name in self.store.feature_names(dataset_id, &ids)? {
+            match name.as_deref().map(str::trim) {
+                Some(n) if !n.is_empty() => names.push(n.to_string()),
+                _ => unnamed += 1,
+            }
+        }
+        names.sort();
+        names.truncate(PREVIEW_SAMPLE);
+        Ok(AreaPreview {
+            count: ids.len(),
+            sample: names,
+            unnamed,
         })
     }
 }

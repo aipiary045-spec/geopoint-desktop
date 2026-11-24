@@ -544,6 +544,38 @@ impl Store {
     }
 
     /// Features in document order, optionally restricted to a set of ids.
+    /// Names of the given features, in the order the ids are supplied.
+    ///
+    /// Selection previews only need names, and loading `raw_xml` for a wide
+    /// area would read the whole dataset to show five labels.
+    pub fn feature_names(
+        &self,
+        dataset_id: DatasetId,
+        ids: &[FeatureId],
+    ) -> Result<Vec<Option<String>>, StoreError> {
+        let mut found: HashMap<FeatureId, Option<String>> = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT id, name FROM feature WHERE dataset_id = ?1 AND id IN ({placeholders})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            params.push(&dataset_id);
+            for id in chunk {
+                params.push(id);
+            }
+            let rows = stmt.query_map(params.as_slice(), |r| {
+                Ok((r.get::<_, FeatureId>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+            for row in rows {
+                let (id, name) = row?;
+                found.insert(id, name);
+            }
+        }
+        Ok(ids.iter().map(|id| found.remove(id).flatten()).collect())
+    }
+
     pub fn export_features(
         &self,
         dataset_id: DatasetId,

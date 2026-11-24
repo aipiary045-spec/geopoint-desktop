@@ -219,3 +219,141 @@ fn an_area_with_nothing_in_it_says_so() {
         .unwrap_err();
     assert!(matches!(err, AreaError::NothingSelected), "{err}");
 }
+
+const MANY_KML: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Many</name>
+    <Folder><name>Yard</name>
+      <Placemark><name>Shed F</name><Point><coordinates>0.001,0.001,0</coordinates></Point></Placemark>
+      <Placemark><name>Shed B</name><Point><coordinates>0.002,0.002,0</coordinates></Point></Placemark>
+      <Placemark><name>Shed D</name><Point><coordinates>0.003,0.003,0</coordinates></Point></Placemark>
+      <Placemark><name>Shed A</name><Point><coordinates>0.004,0.004,0</coordinates></Point></Placemark>
+      <Placemark><name>Shed E</name><Point><coordinates>0.005,0.005,0</coordinates></Point></Placemark>
+      <Placemark><name>Shed C</name><Point><coordinates>0.006,0.006,0</coordinates></Point></Placemark>
+      <Placemark><Point><coordinates>0.007,0.007,0</coordinates></Point></Placemark>
+      <Placemark><name>Far</name><Point><coordinates>5.0,5.0,0</coordinates></Point></Placemark>
+    </Folder>
+  </Document>
+</kml>
+"##;
+
+fn make_kmz_with(path: &Path, kml: &str) {
+    let mut zw = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    zw.start_file("doc.kml", opts).unwrap();
+    zw.write_all(kml.as_bytes()).unwrap();
+    zw.finish().unwrap();
+}
+
+#[test]
+fn a_preview_counts_the_area_and_names_a_few_features() {
+    let (dir, src) = setup();
+    let root = dir.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, None).unwrap();
+
+    let preview = lib
+        .preview_area(
+            imported.dataset_id,
+            &Area::Circle(Circle {
+                lon: 0.0,
+                lat: 0.0,
+                radius_m: 1000.0,
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(preview.count, 1);
+    assert_eq!(preview.sample, vec!["Near & shed".to_string()]);
+    assert_eq!(preview.unnamed, 0);
+
+    // A preview must not write anything.
+    let exports = root.join("exports");
+    let written = std::fs::read_dir(&exports).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(written, 0, "preview must not create files");
+}
+
+#[test]
+fn a_preview_of_an_empty_area_is_zero_not_an_error() {
+    let (dir, src) = setup();
+    let root = dir.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, None).unwrap();
+
+    let preview = lib
+        .preview_area(
+            imported.dataset_id,
+            &Area::Circle(Circle {
+                lon: 40.0,
+                lat: 40.0,
+                radius_m: 500.0,
+            }),
+        )
+        .unwrap();
+    assert_eq!(preview.count, 0);
+    assert!(preview.sample.is_empty());
+    assert_eq!(preview.unnamed, 0);
+}
+
+#[test]
+fn a_preview_uses_the_same_polygon_selection_as_export() {
+    let (dir, src) = setup();
+    let root = dir.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, None).unwrap();
+
+    let area = Area::Polygon(vec![
+        Point {
+            lon: -1.0,
+            lat: -1.0,
+        },
+        Point {
+            lon: 1.0,
+            lat: -1.0,
+        },
+        Point { lon: 1.0, lat: 1.0 },
+        Point {
+            lon: -1.0,
+            lat: 1.0,
+        },
+    ]);
+    let preview = lib.preview_area(imported.dataset_id, &area).unwrap();
+    assert_eq!(preview.count, 1);
+    assert_eq!(preview.sample, vec!["Near & shed".to_string()]);
+}
+
+#[test]
+fn a_preview_caps_the_sample_and_counts_unnamed_features() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("many.kmz");
+    make_kmz_with(&src, MANY_KML);
+    let root = dir.path().join("library");
+    let mut lib = Library::open(&root).unwrap();
+    let imported = lib.import(&src, None).unwrap();
+
+    let preview = lib
+        .preview_area(
+            imported.dataset_id,
+            &Area::Circle(Circle {
+                lon: 0.0,
+                lat: 0.0,
+                radius_m: 5000.0,
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(preview.count, 7, "six named sheds plus one unnamed feature");
+    assert_eq!(
+        preview.sample,
+        vec![
+            "Shed A".to_string(),
+            "Shed B".to_string(),
+            "Shed C".to_string(),
+            "Shed D".to_string(),
+            "Shed E".to_string(),
+        ],
+        "sample is capped and sorted"
+    );
+    assert_eq!(preview.unnamed, 1);
+}
