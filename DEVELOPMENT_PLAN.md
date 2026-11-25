@@ -1354,6 +1354,14 @@ the new commands. Version bumped to 0.1.2 in all five places.
   crates still type-check for `x86_64-pc-windows-gnu`, which is what compiles
   the DWORD probe and the new `run()`.
 
+**Offline by default.** The map opened on OpenStreetMap tiles, so a first launch
+depended on the network. The offline grid is the default now, and the OSM layer
+is `visibility: none` in the style itself, so MapLibre requests no tile until
+**Street map** is picked. Nothing else needs a connection: the front end is
+bundled (no CDN, no remote fonts) and no Rust crate opens a socket. `npm run
+build` is clean, and the built bundle's only remote URL is the opt-in tile
+template.
+
 **Not verified:** the panel has never been rendered, because the browser demo
 hides it and this VM has no Windows; `reg.exe` output is tested against samples,
 not against a real machine; the write probe has not met antivirus; and the

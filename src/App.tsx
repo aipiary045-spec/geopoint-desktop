@@ -178,7 +178,9 @@ export default function App() {
   const [detail, setDetail] = useState<FeatureDetail | null>(null);
   const [savedAreas, setSavedAreas] = useState<SavedArea[]>([]);
   const [areaName, setAreaName] = useState("");
-  const [basemap, setBasemap] = useState<Basemap>("street");
+  // The offline grid is the default so a normal run makes no network requests.
+  // Street tiles are opt-in and everything else works without a connection.
+  const [basemap, setBasemap] = useState<Basemap>("offline");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [diag, setDiag] = useState<Diagnostics | null>(null);
@@ -243,7 +245,9 @@ export default function App() {
         },
         layers: [
           { id: "bg", type: "background", paint: { "background-color": "#0b1017" } },
-          { id: "osm", type: "raster", source: "osm" },
+          // Hidden in the style itself so nothing is fetched before the
+          // visibility effect runs; MapLibre only loads tiles for visible layers.
+          { id: "osm", type: "raster", source: "osm", layout: { visibility: "none" } },
           {
             id: "grid",
             type: "line",
@@ -1104,8 +1108,8 @@ export default function App() {
           </div>
           <p className="hint">
             {basemap === "street"
-              ? "Tiles come from OpenStreetMap, so this view needs a connection."
-              : "A plain lat/lon grid and no requests. Drawing, preview and export all work."}
+              ? "Tiles come from OpenStreetMap, so this view needs a connection. Switch back to the offline grid to stay local."
+              : "A plain lat/lon grid and no requests. The app needs no internet: import, drawing, preview and export all run on this computer."}
           </p>
         </section>
 
