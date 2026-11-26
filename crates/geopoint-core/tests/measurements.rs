@@ -118,3 +118,54 @@ fn a_pre_v4_index_is_migrated_and_measured_on_open() {
     assert!(cached.length_m > 1000.0);
     assert_eq!(cached.polygons, 1);
 }
+
+#[test]
+fn a_v5_index_recomputes_areas_cached_with_a_sphere_radius() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = fixture(dir.path());
+    let db = dir.path().join("lib.db");
+
+    let dataset_id = {
+        let mut store = Store::open(&db).unwrap();
+        let report = ingest(
+            &source,
+            &mut store,
+            &dir.path().join("scratch"),
+            "measured",
+            &ArchiveLimits::default(),
+        )
+        .unwrap();
+        report.dataset_id
+    };
+
+    // What v5 stored for this ring: the spherical projection's 1,236,431 m²,
+    // 0.45% above the geodesic 1,230,907.2 m². Write it back and mark the index
+    // as v5, as if it had been imported before the change.
+    let stale = 1_236_431.0;
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE feature SET area_m2 = ?1 WHERE dataset_id = ?2",
+            rusqlite::params![stale, dataset_id],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 5).unwrap();
+    }
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    let ids = store.feature_ids(dataset_id).unwrap();
+    let cached = store.totals_for(&ids).unwrap();
+    let error = (cached.area_m2 - 1_230_907.2).abs() / 1_230_907.2;
+    assert!(
+        error < 0.001,
+        "area {:.1} m² is {:.3}% off the GeographicLib value",
+        cached.area_m2,
+        error * 100.0
+    );
+    assert!(
+        (cached.area_m2 - stale).abs() > 1_000.0,
+        "the v5 value survived the migration: {:.1}",
+        cached.area_m2
+    );
+}

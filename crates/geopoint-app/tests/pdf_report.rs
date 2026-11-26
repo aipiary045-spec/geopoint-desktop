@@ -160,7 +160,9 @@ fn the_report_has_selection_parameters_measurements_and_every_feature() {
     assert!(all.contains("What this report leaves out"));
     assert!(all.contains("Left out"));
     assert!(all.contains("have no location"));
-    assert!(all.contains("not a geodetic result"));
+    // Prose in the notes wraps, so compare with the line breaks collapsed.
+    let prose = all.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(prose.contains("not a geodetic result"));
 
     // Page numbers are correct on every page, including the last.
     for (i, page) in pages.iter().enumerate() {

@@ -1,16 +1,23 @@
 //! Area and length totals for a set of features.
 //!
 //! These are display figures, not survey figures. Length uses the haversine
-//! formula on the WGS84 sphere; area uses a local equirectangular projection
-//! centred on each ring's mean latitude, which is well under 0.1% off at city
-//! and regional scales and degrades only for very large or polar rings.
+//! formula on the WGS84 sphere. Area projects each ring onto a local
+//! equirectangular plane centred on its mean latitude, but uses the WGS84
+//! meridional and prime-vertical radii of curvature at that latitude rather than
+//! one sphere radius: for parcel- and region-sized rings that is within a
+//! hundredth of a percent of a geodesic area (checked against GeographicLib in
+//! `tests/measure.rs`), and it degrades only for very large or polar rings.
 //!
 //! Both are documented so nobody mistakes them for a geodetic computation.
 
 use crate::search::{parse_coords, Point};
 
 const EARTH_RADIUS_M: f64 = 6_371_008.8;
-const METERS_PER_DEGREE_LAT: f64 = 111_132.0;
+/// WGS84 semi-major axis, metres.
+const WGS84_A: f64 = 6_378_137.0;
+/// WGS84 first eccentricity squared, from f = 1/298.257223563.
+const WGS84_E2: f64 = 6.694_379_990_141_316e-3;
+const RADIANS_PER_DEGREE: f64 = std::f64::consts::PI / 180.0;
 
 /// Totals over the features an area selects.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -98,8 +105,17 @@ pub fn ring_area(ring: &[Point]) -> f64 {
     }
     let lat0 = ring.iter().map(|p| p.lat).sum::<f64>() / ring.len() as f64;
     let lon0 = ring.iter().map(|p| p.lon).sum::<f64>() / ring.len() as f64;
-    let mx = METERS_PER_DEGREE_LAT * lat0.to_radians().cos();
-    let my = METERS_PER_DEGREE_LAT;
+    // WGS84 radii of curvature at the ring's mean latitude: `meridional` along
+    // the meridian, `prime_vertical` across it. A single sphere radius put a
+    // one-kilometre parcel 0.45% high; these bring it to within a hundredth of
+    // a percent of GeographicLib's geodesic area, for two square roots.
+    let phi = lat0.to_radians();
+    let sin = phi.sin();
+    let w = 1.0 - WGS84_E2 * sin * sin;
+    let meridional = WGS84_A * (1.0 - WGS84_E2) / (w * w.sqrt());
+    let prime_vertical = WGS84_A / w.sqrt();
+    let mx = prime_vertical * phi.cos() * RADIANS_PER_DEGREE;
+    let my = meridional * RADIANS_PER_DEGREE;
 
     let mut sum = 0.0;
     for i in 0..ring.len() {

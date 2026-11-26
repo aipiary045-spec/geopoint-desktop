@@ -42,11 +42,23 @@ fn within(actual: f64, expected: f64, tolerance: f64) {
 }
 
 #[test]
-fn a_one_kilometre_square_at_the_equator_is_about_a_square_kilometre() {
-    // 0.01 degrees of latitude is 1111.3 m; the same in longitude at the
-    // equator is 1113.2 m, so 1.237 km².
+fn a_one_kilometre_square_at_the_equator_matches_the_geodesic_reference() {
+    // Reference: GeographicLib 2.1 (Karney), WGS84 `PolygonArea`, for the ring
+    // (0,0) (0.01,0) (0.01,0.01) (0,0.01): 1,230,907.2 m². The old spherical
+    // projection gave 1,236,431 m² — 0.45% high — which this test used to accept
+    // at a 0.5% tolerance; the exit criterion asks for 0.1%.
     let area = ring_area(&square(0.0, 0.0, 0.01));
-    within(area, 1_237_000.0, 0.005);
+    within(area, 1_230_907.2, 0.001);
+}
+
+#[test]
+fn the_same_square_at_sixty_degrees_matches_the_geodesic_reference() {
+    // Reference: GeographicLib 2.1, WGS84 `PolygonArea`, for
+    // (0,60) (0.01,60) (0.01,60.01) (0,60.01): 621,587.2 m². The projection is
+    // centred on the ring's mean latitude, so this is where a sphere radius
+    // and an ellipsoid differ most.
+    let area = ring_area(&square(0.0, 60.0, 0.01));
+    within(area, 621_587.2, 0.001);
 }
 
 #[test]
@@ -108,7 +120,7 @@ fn multipart_geometry_sums_its_parts() {
         (1, "outer".to_string(), coords(&b)),
     ]);
     assert_eq!(totals.polygons, 1, "one feature, two polygons");
-    within(totals.area_m2, 2.0 * 1_237_000.0, 0.01);
+    within(totals.area_m2, 2.0 * 1_230_907.2, 0.001);
 }
 
 #[test]

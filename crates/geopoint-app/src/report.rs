@@ -213,10 +213,11 @@ impl Library {
 
         html.push_str(
             "<footer>Measured by GeoPoint from its index of the imported file. \
-             Areas use a local equirectangular projection and lengths use haversine \
-             segments, so both are good at city and regional scale and should not be \
-             quoted as geodetic results. The exported KMZ is the data itself; this \
-             page only describes it.</footer>\n</body></html>\n",
+             Areas project each ring onto a local plane using WGS84 radii of curvature \
+             and lengths use haversine segments, so both are good to well under 0.1% at \
+             city and regional scale but should not be quoted as geodetic results. The \
+             exported KMZ is the data itself; this page only describes it.</footer>\n\
+             </body></html>\n",
         );
 
         write_atomic(output, html.as_bytes())?;

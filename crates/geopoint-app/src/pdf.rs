@@ -226,8 +226,8 @@ fn measurements_block(ops: &mut Vec<Op>, selection: &ExportSelection, y: &mut f3
         LEFT,
         *y,
         SMALL,
-        "Measured by GeoPoint from its index; area uses a local equirectangular \
-         projection and length uses haversine segments.",
+        "Measured by GeoPoint from its index; area uses WGS84 ellipsoidal radii \
+         and length uses haversine segments.",
         false,
         0.45,
     );
@@ -326,8 +326,10 @@ fn notes(
         ),
         (
             "Measurements",
-            "Area uses a local equirectangular projection and length uses haversine \
-             segments: good at city and regional scale, not a geodetic result."
+            "Area projects each ring onto a local plane at its mean latitude using \
+             WGS84 radii of curvature, and length uses haversine segments: within a \
+             tenth of a percent of a geodesic area at city and regional scale, but not \
+             a geodetic result."
                 .to_string(),
         ),
         (

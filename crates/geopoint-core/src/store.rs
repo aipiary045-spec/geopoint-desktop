@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::tree::{Feature, Index};
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub type DatasetId = i64;
 pub type FeatureId = i64;
@@ -405,13 +405,22 @@ impl Store {
         if previous < 5 {
             conn.execute("INSERT INTO feature_fts(feature_fts) VALUES('rebuild')", [])?;
         }
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        // v6 measures area with WGS84 radii of curvature instead of one sphere
+        // radius, which moved every area by up to half a percent. `area_m2` is a
+        // cached sum, so a v5 index would keep quoting the old numbers until it
+        // was re-imported; recompute it from the indexed geometry instead.
+        let remeasure = previous < 6;
         let mut store = Self { conn };
-        // Only a migrated index needs filling; a fresh one is filled as it
-        // ingests, and re-measuring on every open would make opening O(dataset).
-        if migrated {
-            store.fill_missing_measurements()?;
+        // A fresh index has no features yet, so this costs nothing in the common
+        // case; an import fills the columns as it goes. The version is written
+        // only after the pass succeeds, so an interrupted migration is retried on
+        // the next open instead of leaving half the index on the old formula.
+        if remeasure {
+            store.remeasure_cached()?;
         }
+        store
+            .conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(store)
     }
 
@@ -845,9 +854,13 @@ impl Store {
         Ok(totals)
     }
 
-    /// Recompute cached measurements for features that have none, which is how
-    /// an index created before v4 catches up.
-    fn fill_missing_measurements(&mut self) -> Result<(), StoreError> {
+    /// Recompute every cached measurement from the indexed geometry.
+    ///
+    /// This is how an index created before v4 gets its measurement columns
+    /// filled, and how a v5 index picks up the v6 ellipsoidal area without a
+    /// re-import. One pass over the geometry table, in chunks of 400; it reads
+    /// no source file.
+    pub fn remeasure_cached(&mut self) -> Result<(), StoreError> {
         let datasets: Vec<DatasetId> = {
             let mut stmt = self
                 .conn

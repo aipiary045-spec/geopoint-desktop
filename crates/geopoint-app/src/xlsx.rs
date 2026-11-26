@@ -265,8 +265,10 @@ impl Library {
             ),
             (
                 "Measurements",
-                "Area uses a local equirectangular projection and length uses haversine \
-                 segments: good at city and regional scale, not a geodetic result."
+                "Area projects each ring onto a local plane at its mean latitude using \
+                 WGS84 radii of curvature, and length uses haversine segments: within a \
+                 tenth of a percent of a geodesic area at city and regional scale, but \
+                 not a geodetic result."
                     .to_string(),
             ),
             ("Units", "Square metres and metres. The window can display the same figures in hectares, acres, square kilometres, square miles, feet or miles.".to_string()),

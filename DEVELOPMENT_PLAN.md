@@ -1,8 +1,8 @@
 # GeoPoint — Development Plan
 
 **Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
-partial; Phase 5 partial (the explorer reads filtered pages of the index and its 100k criterion is
-closed by paging and measured; the parcel-vs-geodesic criterion is still open); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
+partial; Phase 5 complete in the core (paged, measured explorer and WGS84 area within 0.1% of
+GeographicLib); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
 browser demo mode now exercises the map, area preview and search from a small fictional dataset; the window's preview is the export-ready selection itself.
 Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
@@ -20,7 +20,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
-| 5 | Data Explorer, filtering, measurements | **Partial — the 100k criterion is closed, the parcel criterion is not** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV and HTML writers consume, exposed to the window for Phase 6's Export Center. The explorer is paged rather than virtualised, by decision: 100 rows a page keeps the DOM at ~600 elements for any dataset, and a page of 100k costs 34 / 69 / 99 ms at offsets 0 / 50,000 / 99,900 (median of five). The area of a known parcel is +0.45% against a GeographicLib geodesic reference, while the criterion asks for 0.1% |
+| 5 | Data Explorer, filtering, measurements | **Complete in the core** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV, HTML and workbook writers consume. The explorer is paged rather than virtualised, by decision: 100 rows a page keeps the DOM at ~600 elements for any dataset, and a page of 100k costs 64 / 141 / 195 ms at offsets 0 / 50,000 / 99,900 (median of five; 34 / 69 / 99 ms on a quieter session). Area now uses WGS84 radii of curvature: a 0.01° square matches GeographicLib to 0.00001% at the equator and at 60°N, and schema v6 recomputes the cached areas of existing indexes (≈0.6–0.7 s per 100k features). No window has opened |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection` (measured at 100k features: 1.18 s, 304 MB peak allocation, 328 MB process peak), and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Cancellable export jobs are not started, and no file has been opened in Excel or a PDF reader |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
@@ -311,11 +311,11 @@ original data, with an opt-in clipping mode and mandatory post-export validation
 
 * Grid handles 100k result rows with virtualised scrolling and no layout stalls (measured).
   **Closed 2026-11-26 by paging instead of virtualising**, with the DOM bounded at 100 rows and
-  first/middle/last pages measured at 34 / 69 / 99 ms.
+  first/middle/last pages measured at 64 / 141 / 195 ms (34 / 69 / 99 ms on a quieter session).
 * Every filter and sort combination is parameterised SQL (no string-built SQL) and covered by tests.
 * Area of a known parcel compared against an authoritative value within 0.1% (documented source).
-  **Open:** the current equirectangular area is +0.45% against GeographicLib; see the 2026-11-26
-  (explorer at 100k) entry for the reference and the two ways to close it.
+  **Met 2026-11-26:** a 0.01° square matches GeographicLib 2.1 to 0.00001% at the equator and at
+  60°N, after `ring_area` moved to WGS84 radii of curvature; tests assert 0.1%.
 * Unit conversions round-trip correctly and are covered by table-driven tests.
 
 ---
@@ -750,12 +750,15 @@ the indexed geometry rather than the raw markup, so a wide area does not re-read
 * **Area** is a local equirectangular projection centred on each ring's mean latitude, with `inner`
   rings subtracted. At city and regional scales this is well under 0.1% off; it is not a geodetic
   computation and should not be quoted as one for very large or polar rings.
+  **Superseded 2026-11-26:** the sphere radius was replaced by WGS84 radii of curvature, which moved
+  this square from 1,236,431 m² to the geodesic 1,230,907 m²; the numbers below are the old ones.
 * Polygon outlines are **not** added to `length_m` — that would double-count a parcel's boundary as road.
 * Points count towards `points` and contribute no length or area.
 
 **Tests:** 98 pass. The measurement suite pins a 0.01° square at the equator to 1.237 km² (0.5%), a
 0.01° line to 1113.2 m (0.5%), checks area scaling by cos(latitude) at 60°, and checks hole subtraction
-against independently computed ring areas.
+against independently computed ring areas. (The area pin was corrected in v6 to 1.2309 km², the
+GeographicLib value, at 0.1%.)
 
 ### 2026-11-24 (preview cost + export totals)
 
@@ -1844,6 +1847,11 @@ The growth from 34 ms to 99 ms is `LIMIT/OFFSET` walking the prefix; 100 ms is
 acceptable for a page turn and a reminder that keyset paging is the next step if
 the last pages ever feel slow. The page is 100 rows, 0.1% of the result set.
 
+**Re-measured after the v6 area change:** 64 / 141 / 195 ms for the same three
+pages (median of five), with best times 53 / 109 / 130 ms. The VM itself moved by
+that much between sessions — the query did not change — so read the pair as the
+range to expect, not either number alone.
+
 **What was not measured:** frame times during a scroll. There is no window here
 and the browser demo has 21 features, so no scroll was watched. What the numbers
 above establish is that a page turn is one query of 34–99 ms and one render of a
@@ -1868,3 +1876,75 @@ table above (import 100,000 features, then five runs per query);
 `cargo test --workspace` 247 passed; `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings` clean. No front-end logic
 changed, so the 41 vitest tests and the Vite build stand from the previous commit.
+
+### 2026-11-26 (WGS84 area) — the parcel criterion, and what happens to stored numbers
+
+`ring_area` now projects each ring onto a local plane whose axes are the WGS84
+meridional and prime-vertical radii of curvature at the ring's mean latitude,
+instead of one sphere radius:
+
+```
+M = a(1−e²) / (1−e² sin²φ)^{3/2}      along the meridian
+N = a / √(1−e² sin²φ)                 across it
+a = 6,378,137 m, e² = 0.0066943799901413
+```
+
+| Ring | GeographicLib 2.1 | Sphere radius | Now | Now vs reference |
+|---|---|---|---|---|
+| 0.01° square, south-west corner at 0° | 1,230,907.2 m² | 1,236,431 m² (+0.449%) | 1,230,907.2 m² | < 0.00001% |
+| the same square at 60°N | 621,587.2 m² | 618,123.8 m² (−0.557%) | 621,587.2 m² | < 0.00001% |
+
+The reference is GeographicLib 2.1's WGS84 `PolygonArea` over the four corners;
+the app's figure now agrees to the square metre. Tests assert 0.1%, and a second
+test pins the 60°N square, because a mean-latitude projection is where a sphere
+and an ellipsoid differ most.
+
+**Existing databases are not left quoting the old numbers.** `feature.area_m2` is
+a cached sum, written at import, so a v5 index would have kept its 0.45%-high
+areas forever. `SCHEMA_VERSION` is now 6, and opening any index older than that
+runs `remeasure_cached`: every feature's area, length and geometry flags are
+recomputed from the `geometry` table already in the index, in 400-row
+  transactions. No source file is read and no re-import is needed. The version is
+written only after the pass succeeds, so an interrupted migration runs again on
+the next open rather than leaving half the index on the old formula.
+
+* **Cost**, measured on a 100k-feature index with `bench_explorer`: 560 / 657 / 697 ms
+  across three runs, i.e. roughly 0.6–0.7 s once, at open. It scales with
+  feature count, so a 400k index should be about 2.5 s; that is an estimate, not
+  a measurement.
+* **What changes:** the areas, and only the areas — lengths and flags come out
+  identical because their formulas did not change. Explorer sorting by area,
+  previews, the inspector, `ExportSelection` totals, CSV/XLSX/PDF figures all
+  read the recomputed column, so they agree with each other after the upgrade.
+* **What does not change:** files already exported keep the numbers they were
+  written with (they are static), and the imported originals in `originals/` are
+  never touched. A dataset that is re-imported later is measured with the new
+  formula from the start.
+* **Downgrade:** the columns and their meaning are unchanged, so an older build
+  opening a v6 index shows the new (correct) areas; it just does not recompute
+  anything itself.
+* A pre-v4 index takes the same path: the columns are added and then filled by
+  the same pass, replacing the narrower "fill missing" behaviour.
+
+**Notes updated** wherever a figure is explained: the PDF masthead line and its
+"Measurements" fidelity note, the workbook's notes sheet and the HTML summary
+footer now say area uses WGS84 radii of curvature and is "within a tenth of a
+percent … but not a geodetic result", instead of claiming a local equirectangular
+projection.
+
+**Tests:** `cargo test --workspace` **249 passed** — the two new measurement tests
+(equator and 60°N against the GeographicLib values) and
+`a_v5_index_recomputes_areas_cached_with_a_sphere_radius`, which writes a v5-high
+area into an index, marks it v5, reopens it and asserts both that the value was
+replaced and that it now matches the reference. The PDF prose assertion compares
+whitespace-collapsed text, because the longer note wraps across lines.
+
+**Checks:** 249 tests, `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, and the 100k benchmark above. The front end was not
+touched, so vitest and the Vite build were not re-run.
+
+**Not verified:** no window, so the recomputed columns have not been seen in the
+explorer or inspector; the 0.6–0.7 s migration cost is from one 100k index on this
+VM, not from a real user library; and the area is still a local projection — the
+tests pin small rings, not a 100 km or polar polygon, where it remains an
+approximation.

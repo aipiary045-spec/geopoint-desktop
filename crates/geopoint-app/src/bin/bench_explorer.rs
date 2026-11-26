@@ -15,7 +15,7 @@
 use std::time::{Duration, Instant};
 
 use geopoint_app::Library;
-use geopoint_core::store::{ExplorerFilter, ExplorerSort};
+use geopoint_core::store::{ExplorerFilter, ExplorerSort, Store};
 
 const FEATURES: usize = 100_000;
 const FOLDER_SIZE: usize = 1_000;
@@ -184,6 +184,18 @@ fn main() {
         page.offset,
         page.rows.len(),
         (PAGE as f64 / page.total as f64) * 100.0
+    );
+
+    // What the v6 migration pays on an existing 100k index: one pass over the
+    // geometry table, no source file. Reopened from disk so the number includes
+    // reading the cached rows back.
+    drop(lib);
+    let mut reopened = Store::open(&library_root.join("library.db")).unwrap();
+    let started = Instant::now();
+    reopened.remeasure_cached().unwrap();
+    println!(
+        "re-measure 100k cached areas (the v6 migration cost): {:.1} ms",
+        ms(started.elapsed())
     );
 
     let _ = std::fs::remove_dir_all(&root);
