@@ -23,7 +23,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Complete in the core** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV, HTML and workbook writers consume. The explorer is paged rather than virtualised, by decision: 100 rows a page keeps the DOM at ~600 elements for any dataset, and a page of 100k costs 64 / 141 / 195 ms at offsets 0 / 50,000 / 99,900 (median of five; 34 / 69 / 99 ms on a quieter session). Area now uses WGS84 radii of curvature: a 0.01° square matches GeographicLib to 0.00001% at the equator and at 60°N, and schema v6 recomputes the cached areas of existing indexes (≈0.6–0.7 s per 100k features). No window has opened |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection`, and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Export jobs now report feature counts and can be cancelled (100k workbook: progress ends at 100,000/100,000; cancelling at 50,000 returns in 0.47 s and leaves no file; 2.01 s, 304 MB peak allocation, 324 MB process peak). The remaining criterion is opening the four formats in Excel, a GIS tool and a PDF reader — that needs a Windows machine |
-| 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
+| 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine. `RELEASE.md` now drafts the installation notes, SmartScreen guidance, data locations, manual backup/restore, known limitations and clean-VM install/upgrade/uninstall checklists, and states which of those behaviours are not implemented |
 
 ---
 
@@ -2000,3 +2000,47 @@ as cancelled would be a lie, and truncating it would be worse.
 clicked; no file has been opened in Excel, Google Earth or a PDF reader, so the
 formats' inspection criterion stays open; the 100k cancel figures are from the
 synthetic workbook, not a real KMZ.
+
+### 2026-11-26 (release runbook) — Phase 7's paper half
+
+`RELEASE.md` now holds the parts of Phase 7 that do not need Windows: install
+notes, SmartScreen guidance, data locations, manual backup/restore, known
+limitations, and clean-VM checklists for install, upgrade and uninstall. **No
+installer was built and nothing in the checklists has been run.**
+
+**What was taken from the code rather than assumed:**
+
+* The data root is `%APPDATA%\com.geopoint.desktop` — `startup::data_dir_for`
+  joins `APPDATA` and the bundle identifier — and it holds `library.db` (plus WAL
+  and SHM), `originals\<sha256>.kmz`, `exports\`, `scratch\`, `logs\` with
+  `startup.log` and crash reports, `prefs.json` and `instance.lock`.
+* `library.db` is derived and rebuildable from `originals\`; `originals\` is the
+  source of truth and content-addressed, so a re-import after losing the index
+  deduplicates rather than duplicates.
+* Installer configuration is NSIS + MSI, `currentUser`, `embedBootstrapper`,
+  unsigned, with no `licenseFile` or publisher metadata set.
+* Upgrading re-measures an existing index once on first open (schema 6), about
+  0.6–0.7 s per 100k features.
+
+**What the document refuses to promise, because the code does not do it:**
+
+* There is no backup feature, no `.geopointbackup`, no pre-migration snapshot and
+  no in-app restore. Backup is a manual folder copy; the doc gives the procedure,
+  the partial-loss table and the "quit first" rule for SQLite's WAL.
+* **Downgrade is not refused.** An older build re-stamps the schema and carries
+  on; the doc says so and treats downgrade as unsupported.
+* The richer storage layout in `PROJECT_ARCHITECTURE.md` §13 (`config.json`,
+  `datasets\`, `selections\`, `backups\`, `cache\tiles\`, relocatable root) does
+  not exist in the code; the doc describes what ships and flags the drift.
+* No licence page appears in the installer until `licenseFile` is set.
+
+**Checklists:** A (install, 11 steps, including opening every export in Excel,
+Google Earth and a PDF reader — which is also Phase 6's open criterion), B
+(upgrade v1→v2 with originals hashed before and after, migration observed once,
+downgrade recorded), C (uninstall leaving user data intact and a reinstall
+reconnecting). A measurement table records installer size, cold/warm launch, idle
+memory and import time; every cell currently reads "not measured".
+
+**Checks:** documentation only; no source file changed, so no test run was
+needed. Phase 7 stays **not started**: its exit criteria all require a built
+installer on a clean VM, and this environment has no Windows.
