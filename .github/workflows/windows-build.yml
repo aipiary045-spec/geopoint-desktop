@@ -128,6 +128,12 @@ jobs:
             a restored session, "show in folder" / "open in Google Earth", and CSV
             plus a printable HTML summary of the area.
 
+            **New in v0.1.4:** search for an address and jump the map there (OpenStreetMap's
+            Nominatim, spaced to one request a second, cached for 30 days, attribution
+            shown), a reworked area panel with the export in a pinned bar, radius presets
+            that follow the chosen unit, a radius slider that can sit on 1,609.344 m, a
+            sortable explorer, an accessible map canvas, and a session message log.
+
             **No internet needed.** The map opens on the built-in offline lat/lon
             grid and requests no tiles, so importing, picking an area, previewing
             and exporting all work with the network unplugged. Street tiles are an
