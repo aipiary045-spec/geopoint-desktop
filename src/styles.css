@@ -127,6 +127,16 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 }
 .seg.on { color: var(--text); border-color: var(--accent); background: rgba(45, 212, 191, 0.1); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+/* A typed coordinate pair: wide enough for a full DMS string, plus Go. */
+.coord-row { display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 6px; }
+.coord-row input[type="text"] {
+  width: 100%; min-width: 0; background: #0b1017; color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px;
+  font-size: 12.5px; font-variant-numeric: tabular-nums;
+}
+.coord-row input[aria-invalid="true"] { border-color: var(--danger); }
+.coord-error { margin: 0; color: var(--danger); font-size: 11.5px; line-height: 1.45; }
 .ghost {
   background: transparent; color: var(--text); border: 1px solid var(--line);
   border-radius: 7px; padding: 7px 8px; font-size: 12px; cursor: pointer;

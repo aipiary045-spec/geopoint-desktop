@@ -19,7 +19,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 1 | Tauri foundation, React shell, navigation, local database, storage root | **Built, never run** — six commands, a React shell, app-data storage root and Windows bundle config exist and type-check for Windows. The build VM has no WebKitGTK/GTK headers and the account is not root, so no window has been opened here. A browser demo mode covers the read path. |
 | 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v4 index (sibling order, document elements, cached measurements), ZIP safety limits, capability report. 100k features: 69 MB peak, 6.2 s (v3 measured 5.0 s before the measurement columns). 400k: 258 MB, 21 s before caching, not re-measured. No real KMZ has been tested. |
 | 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
-| 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
+| 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); a typed point now sets the radius centre from the Area panel (decimal, degrees-minutes, DMS, hemisphere letters before or after, either order), parsed by `src/coords.ts` with 27 vitest cases; device GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Complete in the core** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV, HTML and workbook writers consume. The explorer is paged rather than virtualised, by decision: 100 rows a page keeps the DOM at ~600 elements for any dataset, and a page of 100k costs 64 / 141 / 195 ms at offsets 0 / 50,000 / 99,900 (median of five; 34 / 69 / 99 ms on a quieter session). Area now uses WGS84 radii of curvature: a 0.01° square matches GeographicLib to 0.00001% at the equator and at 60°N, and schema v6 recomputes the cached areas of existing indexes (≈0.6–0.7 s per 100k features). No window has opened |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection`, and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Export jobs now report feature counts and can be cancelled (100k workbook: progress ends at 100,000/100,000; cancelling at 50,000 returns in 0.47 s and leaves no file; 2.01 s, 304 MB peak allocation, 324 MB process peak). The remaining criterion is opening the four formats in Excel, a GIS tool and a PDF reader — that needs a Windows machine |
@@ -48,15 +48,17 @@ by `crates/geopoint-app/tests/area.rs`:
 | Know before writing | `preview_area` returns the exact count plus up to five names and an unnamed count, writing no file | `a_preview_counts_the_area_and_names_a_few_features`, `a_preview_caps_the_sample_and_counts_unnamed_features` |
 | Know how much land and road | `preview_area().totals` gives polygon area (holes subtracted), line length and geometry counts, read from measurements cached at import | `a_preview_reports_land_area_and_road_length`, `cached_totals_match_the_geometry` |
 | Know what you got | `ExportSummary::totals` is measured on the re-imported file, so it describes the export, not the selection | same test compares preview totals with export totals |
+| Pick the centre by typing it | `parseCoordinates` returns the same `lon`/`lat` pair a map click sets, so the field and the map share one centre | `src/coords.test.ts`, 27 cases; the field itself has never been used, because no window has opened here |
 
 **The one decision the user must make:** features that *cross* the boundary. `ExportMode::WholeFeatures`
 (default) keeps them complete, so the file can contain geometry slightly outside the area — no data is
 lost. `ExportMode::ClipToArea` cuts them to the boundary, so the file is strictly the area, at the cost
 of losing the outside parts. Neither is silently chosen; the mode is an explicit argument.
 
-**What this journey still lacks** is entirely in front of the core: no map, no coordinate entry field,
-no preview of how many features an area will select before exporting, and no window at all. The data
-path itself is done and tested.
+**What this journey still lacks:** an address lookup, and any use of the window. The map, the coordinate
+field, the "features in this area" preview with totals, the saved areas and the export buttons all
+exist and type-check, but no window has opened on this machine, so none of them has been used by a
+person. The data path itself is done and tested.
 
 ---
 
@@ -2044,3 +2046,40 @@ memory and import time; every cell currently reads "not measured".
 **Checks:** documentation only; no source file changed, so no test run was
 needed. Phase 7 stays **not started**: its exit criteria all require a built
 installer on a clean VM, and this environment has no Windows.
+
+### 2026-11-26 (coordinates) — a point can be typed, not only clicked
+
+The Area panel now has a coordinate field above the longitude/latitude boxes:
+paste `41.8781, -87.6298`, `41°52'41.2"N 87°37'47.3"W`, `41 52 41.2 N 87 37 47.3 W`,
+`N41.8781 W87.6298`, `87.6298W 41.8781N` or `51°30.5'N 0°7.5'W`, press Enter, and
+the map flies there and the radius centre moves. The parse lives in
+`src/coords.ts` with no new dependency, so the browser demo has it too; the
+placeholder shows the current centre in decimal degrees, so the accepted form is
+visible without opening a manual.
+
+**One centre, not two.** The field calls the same `setCenter` a map click calls,
+so the preview count, the radius ring, the saved area and the export all describe
+the point that was typed. The parser returns only `{ lat, lon }`; nothing
+coordinate-like is stored twice.
+
+**What it refuses instead of guessing** — each message names the number and the
+limit: unreadable characters, one coordinate, three numbers, more than two
+coordinates, minutes or seconds at 60 or more, latitude past ±90, longitude past
+±180, a sign that contradicts a hemisphere letter (`-41.8781 N`), two latitudes
+or two longitudes, and fractional degrees followed by minutes.
+
+**Order:** bare numbers are latitude first, longitude second, the order map links
+use. A hemisphere letter overrides position, so `87.6298W 41.8781N` is read
+longitude first; the letters decide, not the order.
+
+**Checks:** `npx vitest run src/coords.test.ts` — 27 passed (decimal with comma
+and with space, hemisphere before and after, letters deciding order, DMS with and
+without symbols, DM, southern/western signs, unicode primes, tabs and newlines,
+poles and antimeridian, both round-trips through `formatCoordinates` and
+`formatDms`, and 13 refusals). `npm run build` (type-check + bundle) passes;
+`npx vitest run` — 68 passed in two files. No Rust file changed, so the cargo
+suite was not re-run.
+
+**Not done:** address lookup and device GPS are still absent, so Phase 4 stays
+partial; the field has never been typed into a real window, and the map fly-to
+that follows a parse is unverified visually.

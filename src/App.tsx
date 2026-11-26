@@ -51,6 +51,7 @@ import {
   SearchHit,
   Storage,
 } from "./api";
+import { formatCoordinates, parseCoordinates } from "./coords";
 import type { AreaUnit, LengthUnit } from "./units";
 import {
   AREA_UNITS,
@@ -197,6 +198,10 @@ export default function App() {
   const [status, setStatus] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  // Coordinates typed or pasted into the Area panel. Kept beside the centre
+  // rather than inside it so a half-typed pair never becomes a map position.
+  const [coordText, setCoordText] = useState("");
+  const [coordError, setCoordError] = useState<string | null>(null);
   const [storage, setStorage] = useState<Storage | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [viewInfo, setViewInfo] = useState<{
@@ -906,6 +911,24 @@ export default function App() {
     };
   }, [exploreOpen, selected]);
 
+  // Typed coordinates set exactly the centre a click sets, so the preview and
+  // the export cannot describe two different areas.
+  const applyCoordinates = () => {
+    const found = parseCoordinates(coordText);
+    if (!found.ok) {
+      setCoordError(found.error);
+      return;
+    }
+    setCoordError(null);
+    setMode("circle");
+    setCenter([found.value.lon, found.value.lat]);
+    map.current?.flyTo({
+      center: [found.value.lon, found.value.lat],
+      zoom: 14,
+      duration: 500,
+    });
+  };
+
   const goToHit = (hit: SearchHit) => {
     if (hit.lon === null || hit.lat === null) return;
     setMode("circle");
@@ -1131,6 +1154,35 @@ export default function App() {
 
           {mode === "circle" ? (
             <>
+              <label>
+                Paste coordinates
+                <div className="coord-row">
+                  <input
+                    type="text"
+                    // The current centre, in the form the field accepts.
+                    placeholder={formatCoordinates({ lat: center[1], lon: center[0] })}
+                    value={coordText}
+                    onChange={(e) => setCoordText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") applyCoordinates();
+                    }}
+                    aria-invalid={coordError !== null}
+                    aria-describedby={coordError === null ? undefined : "coord-error"}
+                  />
+                  <button
+                    className="ghost"
+                    onClick={applyCoordinates}
+                    disabled={coordText.trim() === ""}
+                  >
+                    Go
+                  </button>
+                </div>
+              </label>
+              {coordError !== null && (
+                <p className="coord-error" id="coord-error" role="alert">
+                  {coordError}
+                </p>
+              )}
               <div className="grid2">
                 <label>
                   Longitude
