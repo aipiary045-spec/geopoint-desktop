@@ -1449,6 +1449,12 @@ missing icon. This pass audited that promise instead of assuming it.
   carry the role they had in the source (`outer`/`inner`), through both the
   streaming import and the node tree, so each outline starts its own polygon and
   only a real `innerBoundaryIs` is a hole.
+* **Both readers now walk the same parts.** The node tree only collected rings
+  from a `Polygon` sitting directly under a placemark, so the tree-based export
+  and its validation saw no outlines for a `MultiGeometry` of polygons — and no
+  legs for one of lines — while the streaming import did. The tree now walks the
+  container: polygon outlines keep their roles, line and point parts become
+  paths, and a test compares the two readers part for part.
 * **Preservation is tested, not asserted.** `crates/geopoint-app/tests/preservation.rs`
   builds a chunk containing a route that crosses with both endpoints outside the
   area, two `MultiGeometry` legs, a `gx:Track`, a polygon with a hole, SchemaData,
@@ -1459,8 +1465,12 @@ no-location note survives there; a fourth builds one placemark with two lease
 blocks, the second holed, and checks the preview measures both blocks less the
 hole (about 2.03 km², not a negative figure), that the map draws two polygons
 with the hole on the second, and that the exported markup is unchanged.
+  `crates/geopoint-core/tests/tree_parity.rs` parses one `MultiGeometry` of two
+  polygons (second holed) and one of two lines through the node tree and asserts
+  the same `(role, coordinates)` parts the streaming import writes to the index.
 
-**Checks:** `cargo test --workspace` **228 passed** (4 new; one existing
+**Checks:** `cargo test --workspace` **230 passed** (6 new: four area-export
+tests in `preservation.rs`, two parity tests in `tree_parity.rs`; one existing
 assertion in `library.rs` now expects the unplaced-overlay warning instead of no
 warnings); `cargo fmt --check` and
 `cargo clippy --workspace --all-targets -- -D warnings` clean; `npm run build`

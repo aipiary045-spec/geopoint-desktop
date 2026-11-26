@@ -245,6 +245,53 @@ impl Document {
         }
     }
 
+    /// Outline rings of a `Polygon`, each with the role its boundary gives it.
+    fn collect_polygon_rings(&self, polygon: NodeId, rings: &mut Vec<(String, String)>) {
+        for c in &self.nodes[polygon].children {
+            let boundary = &self.nodes[*c];
+            let role = match boundary.local.as_str() {
+                "outerBoundaryIs" => "outer",
+                "innerBoundaryIs" => "inner",
+                _ => continue,
+            };
+            if let Some(ring) = self.child(*c, "LinearRing") {
+                if let Some(coords) = self.child_text(ring, "coordinates") {
+                    rings.push((role.to_string(), coords));
+                }
+            }
+        }
+    }
+
+    /// Everything a `MultiGeometry` holds, in document order: polygon outlines
+    /// keep their role, and line or point parts come back as paths. Tracks and
+    /// models are left to [`Self::locatable_paths`], which reads their own
+    /// coordinate forms.
+    fn collect_parts(
+        &self,
+        id: NodeId,
+        rings: &mut Vec<(String, String)>,
+        paths: &mut Vec<String>,
+    ) {
+        let n = &self.nodes[id];
+        match n.local.as_str() {
+            "Polygon" => {
+                self.collect_polygon_rings(id, rings);
+                return;
+            }
+            "LineString" | "LinearRing" | "Point" => {
+                if let Some(coords) = self.child_text(id, "coordinates") {
+                    paths.push(coords);
+                }
+                return;
+            }
+            "Track" | "MultiTrack" | "Model" => return,
+            _ => {}
+        }
+        for c in &n.children {
+            self.collect_parts(*c, rings, paths);
+        }
+    }
+
     /// Footprint rings of a `GroundOverlay`, from its `LatLonQuad` or `LatLonBox`.
     fn ground_overlay_rings(&self, id: NodeId) -> Vec<String> {
         if let Some(quad) = self.child(id, "LatLonQuad") {
@@ -358,6 +405,7 @@ impl Document {
             geom.map(|g| self.nodes[g].qname.clone())
         };
         let mut rings: Vec<(String, String)> = Vec::new();
+        let mut multi_paths: Vec<String> = Vec::new();
         if overlay {
             rings = self
                 .ground_overlay_rings(id)
@@ -365,20 +413,13 @@ impl Document {
                 .map(|text| ("outer".to_string(), text))
                 .collect();
         } else if let Some(g) = geom {
-            if self.nodes[g].local == "Polygon" {
-                for c in &self.nodes[g].children {
-                    let boundary = &self.nodes[*c];
-                    let role = match boundary.local.as_str() {
-                        "outerBoundaryIs" => "outer",
-                        "innerBoundaryIs" => "inner",
-                        _ => continue,
-                    };
-                    if let Some(ring) = self.child(*c, "LinearRing") {
-                        if let Some(coords) = self.child_text(ring, "coordinates") {
-                            rings.push((role.to_string(), coords));
-                        }
-                    }
-                }
+            match self.nodes[g].local.as_str() {
+                // A `MultiGeometry` is a container, not a shape: its polygons
+                // and lines are the parts, and a direct `Polygon` is only the
+                // simplest case of the same walk.
+                "MultiGeometry" => self.collect_parts(g, &mut rings, &mut multi_paths),
+                "Polygon" => self.collect_polygon_rings(g, &mut rings),
+                _ => {}
             }
         }
 
@@ -393,7 +434,8 @@ impl Document {
             }
         });
 
-        let paths = self.locatable_paths(id);
+        let mut paths = self.locatable_paths(id);
+        paths.extend(multi_paths);
 
         let mut coord_texts = Vec::new();
         if let Some(g) = geom {
