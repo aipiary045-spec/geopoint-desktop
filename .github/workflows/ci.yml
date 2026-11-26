@@ -1,0 +1,53 @@
+name: Checks
+
+# `windows-build.yml` only runs on a tag, so ordinary work on `main` was never
+# verified by anything: a change could break formatting, lint, a test or the
+# TypeScript build and nobody would know until a release was tagged. This job
+# runs the same four checks that are run by hand before a commit — fmt, clippy,
+# `cargo test --workspace` and `npm run build` — on every push to `main`.
+#
+# It runs on Linux on purpose: the workspace crates (`geopoint-core`,
+# `geopoint-app`) are plain Rust with no GUI dependencies, so a Linux runner can
+# build and test them without the WebKit headers the Tauri shell needs.
+# `src-tauri` is a separate crate outside the workspace, so it is not built
+# here; the tag build on `windows-latest` is what compiles it.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install front-end dependencies
+        run: npm ci
+
+      # Cheapest failures first: formatting and the front end take seconds, the
+      # Rust build and the test suite take the bulk of the run.
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Build the front end
+        run: npm run build
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
