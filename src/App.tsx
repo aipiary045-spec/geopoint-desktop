@@ -9,9 +9,9 @@ import {
   ExplorerPage,
   ExplorerSort,
   ExportResult,
+  ExportSelection,
   FeatureCollection,
   FeatureDetail,
-  Preview,
   Progress,
   SavedArea,
   Session,
@@ -26,6 +26,7 @@ import {
   exportArea,
   exportAreaCsv,
   exportAreaSummary,
+  exportAreaXlsx,
   explorerFacets,
   explorerPage as loadExplorerPage,
   featureDetail,
@@ -37,7 +38,7 @@ import {
   onProgress,
   openFile,
   openFolder,
-  previewArea,
+  prepareExport,
   revealFile,
   saveDiagnostics,
   searchFeatures,
@@ -175,7 +176,9 @@ export default function App() {
   const [radius, setRadius] = useState(2000);
   const [mode, setMode] = useState<Mode>("circle");
   const [ring, setRing] = useState<[number, number][]>([]);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  // The export-ready selection the preview shows: the same object the KMZ,
+  // CSV, workbook and summary writers consume.
+  const [preview, setPreview] = useState<ExportSelection | null>(null);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [clip, setClip] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -528,7 +531,7 @@ export default function App() {
     const spec = area;
     const timer = window.setTimeout(async () => {
       try {
-        setPreview(await previewArea(id, spec));
+        setPreview(await prepareExport(id, spec));
       } catch (e) {
         setStatus(e instanceof Error ? e.message : String(e));
       }
@@ -735,6 +738,24 @@ export default function App() {
       if (out) {
         setStatus(
           `Wrote a summary of ${out.features.toLocaleString()} features to ${out.output}`,
+        );
+      }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onXlsx = async () => {
+    if (selected === null) return;
+    setBusy("Writing the workbook…");
+    setStatus(null);
+    try {
+      const out = await exportAreaXlsx(selected, area);
+      if (out) {
+        setStatus(
+          `Wrote ${out.features.toLocaleString()} features, ${out.attributes.toLocaleString()} attributes and ${out.folders.toLocaleString()} folders across ${out.sheets.length} sheets to ${out.output}`,
         );
       }
     } catch (e) {
@@ -1374,7 +1395,7 @@ export default function App() {
             <p className="hint">Measuring…</p>
           ) : (
             <>
-              <p className="big">{preview.count.toLocaleString()}</p>
+              <p className="big">{preview.features.toLocaleString()}</p>
               <p className="hint">features would be exported</p>
               <dl>
                 <div>
@@ -1465,6 +1486,13 @@ export default function App() {
                 disabled={busy !== null || !areaReady}
               >
                 Save CSV…
+              </button>
+              <button
+                className="ghost"
+                onClick={() => void onXlsx()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save workbook…
               </button>
               <button
                 className="ghost"

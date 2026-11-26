@@ -8,11 +8,13 @@ license.workspace = true
 [dependencies]
 fs4 = "1.1.0"
 geopoint-core = { path = "../geopoint-core" }
+rust_xlsxwriter = "0.104.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 
 [dev-dependencies]
+calamine = "0.38.0"
 tempfile = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }

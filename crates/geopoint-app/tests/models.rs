@@ -43,8 +43,12 @@ fn a_model_is_previewed_and_exported() {
         radius_m: 100.0,
     });
 
-    let preview = lib.preview_area(dataset, &area).unwrap();
-    assert_eq!(preview.count, 1, "model not selected by its own location");
+    let preview = lib.prepare_export(dataset, &area).unwrap();
+    assert_eq!(
+        preview.features(),
+        1,
+        "model not selected by its own location"
+    );
     assert_eq!(preview.sample, vec!["Wind turbine".to_string()]);
     assert_eq!(preview.totals.points, 1);
 

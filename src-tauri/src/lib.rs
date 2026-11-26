@@ -150,14 +150,6 @@ struct SelectionDto {
 }
 
 #[derive(Serialize)]
-struct PreviewDto {
-    count: usize,
-    sample: Vec<String>,
-    unnamed: usize,
-    totals: TotalsDto,
-}
-
-#[derive(Serialize)]
 struct ExportDto {
     output: String,
     features: usize,
@@ -307,6 +299,15 @@ struct SummaryDto {
     features: usize,
 }
 
+#[derive(Serialize)]
+struct XlsxDto {
+    output: String,
+    features: usize,
+    attributes: usize,
+    folders: usize,
+    sheets: Vec<&'static str>,
+}
+
 /// Import off the main thread, reporting progress and honouring cancel.
 #[tauri::command]
 async fn import_kmz(app: AppHandle, path: String) -> Result<ImportDto, String> {
@@ -418,35 +419,6 @@ async fn storage_stats(app: AppHandle) -> Result<StorageDto, String> {
             index_bytes: s.index_bytes,
             originals_bytes: s.originals_bytes,
             datasets: s.datasets,
-        })
-    })
-    .await
-    .map_err(err)?
-}
-
-#[tauri::command]
-async fn preview_area(
-    app: AppHandle,
-    dataset_id: i64,
-    area: AreaDto,
-) -> Result<PreviewDto, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let lib = state.library.lock().map_err(err)?;
-        let preview = lib
-            .preview_area(dataset_id, &area.to_area())
-            .map_err(err)?;
-        Ok(PreviewDto {
-            count: preview.count,
-            sample: preview.sample,
-            unnamed: preview.unnamed,
-            totals: TotalsDto {
-                area_m2: preview.totals.area_m2,
-                length_m: preview.totals.length_m,
-                polygons: preview.totals.polygons,
-                lines: preview.totals.lines,
-                points: preview.totals.points,
-            },
         })
     })
     .await
@@ -1014,6 +986,31 @@ async fn export_area_summary(
     .map_err(err)?
 }
 
+#[tauri::command]
+async fn export_area_xlsx(
+    app: AppHandle,
+    dataset_id: i64,
+    area: AreaDto,
+    output: String,
+) -> Result<XlsxDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let report = lib
+            .export_area_xlsx(dataset_id, &area.to_area(), Path::new(&output))
+            .map_err(err)?;
+        Ok(XlsxDto {
+            output: report.output.display().to_string(),
+            features: report.features,
+            attributes: report.attributes,
+            folders: report.folders,
+            sheets: report.sheets,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -1104,7 +1101,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             import_kmz,
             list_datasets,
-            preview_area,
             prepare_export,
             export_area,
             map_shapes,
@@ -1128,7 +1124,8 @@ pub fn run() {
             diagnostics,
             save_diagnostics,
             export_area_csv,
-            export_area_summary
+            export_area_summary,
+            export_area_xlsx
         ]);
 
     let app = match builder.build(context) {

@@ -53,8 +53,12 @@ fn a_track_is_previewed_and_exported() {
     let dir = tempfile::tempdir().unwrap();
     let (lib, dataset) = library(dir.path());
 
-    let preview = lib.preview_area(dataset, &crossing_circle()).unwrap();
-    assert_eq!(preview.count, 1, "track not selected by a crossing area");
+    let preview = lib.prepare_export(dataset, &crossing_circle()).unwrap();
+    assert_eq!(
+        preview.features(),
+        1,
+        "track not selected by a crossing area"
+    );
     assert_eq!(preview.sample, vec!["Morning ride".to_string()]);
     // Whole-feature export: the full ~1.33 km track is counted, not just the
     // part inside the 50 m circle.
@@ -103,7 +107,7 @@ fn a_track_outside_the_area_is_not_previewed() {
     let (lib, dataset) = library(dir.path());
 
     let preview = lib
-        .preview_area(
+        .prepare_export(
             dataset,
             &Area::Circle(Circle {
                 lon: -1.4,
@@ -112,6 +116,6 @@ fn a_track_outside_the_area_is_not_previewed() {
             }),
         )
         .unwrap();
-    assert_eq!(preview.count, 0);
+    assert_eq!(preview.features(), 0);
     assert_eq!(preview.totals.length_m, 0.0);
 }

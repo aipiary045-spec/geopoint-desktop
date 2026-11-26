@@ -7,7 +7,7 @@ import {
   demoExplorerPage,
   demoFeatureDetail,
   demoMapShapes,
-  demoPreview,
+  demoSelection,
   demoSearch,
 } from "./demo";
 
@@ -61,11 +61,13 @@ export interface Totals {
   points: number;
 }
 
-export interface Preview {
-  count: number;
-  sample: string[];
-  unnamed: number;
-  totals: Totals;
+/** What the workbook holds, for the status line after writing it. */
+export interface XlsxResult {
+  output: string;
+  features: number;
+  attributes: number;
+  folders: number;
+  sheets: string[];
 }
 
 export interface ImportResult {
@@ -257,14 +259,6 @@ export async function importKmz(): Promise<ImportResult | null> {
   return invoke<ImportResult>("import_kmz", { path });
 }
 
-export async function previewArea(
-  datasetId: number,
-  area: AreaSpec,
-): Promise<Preview> {
-  if (!isDesktop) return demoPreview(area);
-  return invoke<Preview>("preview_area", { datasetId, area });
-}
-
 /**
  * Measure an area without writing anything.
  *
@@ -275,7 +269,7 @@ export async function prepareExport(
   datasetId: number,
   area: AreaSpec,
 ): Promise<ExportSelection> {
-  guard();
+  if (!isDesktop) return demoSelection(datasetId, area);
   return invoke<ExportSelection>("prepare_export", { datasetId, area });
 }
 
@@ -460,6 +454,23 @@ export async function exportAreaSummary(
   });
   if (typeof path !== "string") return null;
   return invoke<{ output: string; features: number }>("export_area_summary", {
+    datasetId,
+    area,
+    output: path,
+  });
+}
+
+export async function exportAreaXlsx(
+  datasetId: number,
+  area: AreaSpec,
+): Promise<XlsxResult | null> {
+  guard();
+  const path = await save({
+    defaultPath: "geopoint-area.xlsx",
+    filters: [{ name: "Excel workbook", extensions: ["xlsx"] }],
+  });
+  if (typeof path !== "string") return null;
+  return invoke<XlsxResult>("export_area_xlsx", {
     datasetId,
     area,
     output: path,

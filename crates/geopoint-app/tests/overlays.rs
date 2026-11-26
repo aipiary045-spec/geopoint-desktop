@@ -50,8 +50,12 @@ fn an_overlay_is_previewed_and_exported_with_its_markup() {
         lat: 0.5,
         radius_m: 100.0,
     });
-    let preview = lib.preview_area(dataset, &area).unwrap();
-    assert_eq!(preview.count, 1, "overlay not selected by its footprint");
+    let preview = lib.prepare_export(dataset, &area).unwrap();
+    assert_eq!(
+        preview.features(),
+        1,
+        "overlay not selected by its footprint"
+    );
     assert_eq!(preview.sample, vec!["Drone photo".to_string()]);
     assert_eq!(preview.totals.polygons, 1);
 

@@ -2,7 +2,7 @@
 
 **Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
 partial; Phase 5 partial (the explorer reads filtered pages of the index, measurements are shown in a chosen unit, and every export describes one measured selection); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
-browser demo mode now exercises the map, area preview and search from a small fictional dataset.
+browser demo mode now exercises the map, area preview and search from a small fictional dataset; the window's preview is the export-ready selection itself.
 Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
 measured, limitations written down), and no phase starts until the previous one's exit criteria are met.
@@ -20,7 +20,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV and HTML writers consume, exposed to the window for Phase 6's Export Center. Not virtualised: 100k-row scrolling is still unmeasured |
-| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — the area's features as a quoted CSV table, plus a one-page HTML summary; XLSX and PDF not started |
+| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — the area's features as a quoted CSV table, a one-page HTML summary, and an XLSX workbook of six sheets written from `ExportSelection` and read back by a spreadsheet reader in tests; PDF not started, export cancellation not implemented |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
 ---
@@ -1617,3 +1617,60 @@ on every push to `main`. No window has been opened, so nothing shows the object
 yet; the Export Center that consumes it is Phase 6. Still no real KMZ. **Phase 5
 remains partial** on one exit criterion: the explorer pages the index 100 rows at
 a time but does not virtualise, so 100k-row scrolling has not been measured.
+
+### 2026-11-26 (XLSX) — the selection as a workbook, from the same object
+
+Phase 6 starts with the format a reviewer actually asks for. The CSV is one flat
+table and the HTML summary is one page; neither can be sorted by folder, filtered
+by geometry type, or carry the selection's own metadata. The workbook is written
+from `ExportSelection`, so it cannot describe a different set from the KMZ that
+ships with it.
+
+* **Six sheets, one object.** `crates/geopoint-app/src/xlsx.rs` writes
+  `Features` (name, folder, type, centre, area, length, description — frozen
+  header, autofilter, typed numbers), `Attributes` (one row per `ExtendedData`
+  pair, so a placemark with ten keys is ten rows rather than ten near-empty
+  columns), `Folders` (counts, most crowded first, with features outside a folder
+  grouped as "Top level"), `Selection` (dataset, feature count, the area itself,
+  the export mode, unnamed and unplaced counts, where the numbers came from and
+  when), `Measurements` (polygon area, line length, and polygon/line/point
+  counts, each with its unit), and `Notes`.
+* **The notes are the fidelity report.** They state that coordinates are feature
+  centres and the KMZ holds the geometry; that area and length are local
+  approximations, not geodetic results; how many features have no location and so
+  cannot be selected by any area; which elements were preserved but not modelled
+  (from the import's own unsupported list); and that a workbook is a table, not
+  the data. Phase 6's "every export states what it omitted" starts here rather
+  than in a conversation.
+* **SI only, deliberately.** The index stores square metres and metres and the
+  window has the unit table; duplicating hectare/acre/square-mile factors in Rust
+  would create a second source of truth. The workbook writes SI and says so, and
+  the window can still print the same figures in the reader's units.
+* **Atomic like the others.** The workbook is built in memory and written through
+  `write_atomic`, so a failed write leaves no half file that looks complete.
+* **The preview is now the selection.** The window's "In this area" panel calls
+  `prepare_export` and shows the returned object instead of a separate preview
+  command, so the command Phase 5 added is no longer dead code. The now-unused
+  `preview_area` command, its DTO, `AreaPreview` and the front-end `Preview` type
+  are gone; the browser demo answers `prepare_export` from its sample dataset.
+  Every test that used `preview_area` now uses `prepare_export`.
+* **A Save workbook… button** in the last-export panel, next to CSV and summary.
+
+**Checks:** `cargo test --workspace` **236 passed** (3 new in
+`crates/geopoint-app/tests/xlsx.rs`, which opens each written file with calamine
+and asserts sheet names and order, the frozen-header table's shape, typed area
+and length, attribute pairs, folder counts, selection metadata, measurement
+values to 1e-6, notes text, the empty-selection workbook, and that no `.part`
+file is left); `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean; `npx vitest run`
+**41 passed**; `npm run build` (tsc + vite) clean. Rust dependencies added:
+`rust_xlsxwriter 0.104` (runtime) and `calamine 0.38` (dev, to read the files
+back).
+
+**Not verified:** the shell cannot be compiled on this VM (no GTK/glib), so
+`export_area_xlsx` is only parsed here until the Windows CI job compiles it. No
+Excel, LibreOffice or Windows machine has opened the workbook — calamine proves
+the cells and types, not that Excel renders them the way a person expects. No
+window has been opened, so the button and the reworked preview are unrendered.
+No real KMZ. **Phase 6 is still open** on PDF, on cancellable export jobs, and on
+checking the files in their real applications.

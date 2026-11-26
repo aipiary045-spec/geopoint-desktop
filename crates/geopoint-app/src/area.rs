@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use geopoint_core::clip::{ClipError, ClipRegion};
-use geopoint_core::measure::Totals;
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::DatasetId;
 
@@ -44,23 +43,10 @@ pub struct AreaExport {
     pub summary: ExportSummary,
 }
 
-/// How many features an area would select, and a few of their names.
+/// How many feature names a selection samples.
 ///
-/// This is what the map shows while the user drags a radius: it answers
-/// "how much would this export?" without writing a file.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AreaPreview {
-    /// Exact number of features the area selects.
-    pub count: usize,
-    /// Up to [`PREVIEW_SAMPLE`] names, sorted so repeated previews match.
-    pub sample: Vec<String>,
-    /// Selected features that have no name; counted, but not sampled.
-    pub unnamed: usize,
-    /// Land area and road length in the selection, plus geometry counts.
-    pub totals: Totals,
-}
-
-/// How many names a preview returns.
+/// The map shows these while the user drags a radius; the full list would be
+/// useless at forty names and unaffordable at a hundred thousand.
 pub const PREVIEW_SAMPLE: usize = 5;
 
 #[derive(Debug, thiserror::Error)]
@@ -132,26 +118,6 @@ impl Library {
             selected,
             mode,
             summary,
-        })
-    }
-
-    /// Report what an area would select, without writing anything.
-    ///
-    /// An area with nothing in it is a normal answer here, not an error: the
-    /// user is usually still dragging.
-    pub fn preview_area(
-        &self,
-        dataset_id: DatasetId,
-        area: &Area,
-    ) -> Result<AreaPreview, AreaError> {
-        // The preview is the same object an export would use, minus the ids:
-        // it cannot report a count or a total the export disagrees with.
-        let selection = self.prepare_export(dataset_id, area)?;
-        Ok(AreaPreview {
-            count: selection.features(),
-            sample: selection.sample,
-            unnamed: selection.unnamed,
-            totals: selection.totals,
         })
     }
 }

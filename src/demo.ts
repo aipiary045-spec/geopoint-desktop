@@ -15,8 +15,8 @@ import type {
   ExplorerQuery,
   FeatureCollection,
   FeatureDetail,
+  ExportSelection,
   MapView,
-  Preview,
   SearchHit,
 } from "./api";
 
@@ -467,15 +467,18 @@ export function demoMapShapes(
   return { collection, matched: visible.length, returned: visible.length, truncated: false };
 }
 
-export function demoPreview(spec: AreaSpec): Preview {
-  if (spec.kind === "polygon" && spec.ring.length < 3) {
-    return {
-      count: 0,
-      sample: [],
-      unnamed: 0,
-      totals: { area_m2: 0, length_m: 0, polygons: 0, lines: 0, points: 0 },
-    };
-  }
+export function demoSelection(datasetId: number, spec: AreaSpec): ExportSelection {
+  const empty: ExportSelection = {
+    dataset_id: datasetId,
+    dataset_name: demoDatasetName,
+    features: 0,
+    sample: [],
+    unnamed: 0,
+    // The demo has no placemark without a location, so nothing is left out.
+    unplaced: 0,
+    totals: { area_m2: 0, length_m: 0, polygons: 0, lines: 0, points: 0 },
+  };
+  if (spec.kind === "polygon" && spec.ring.length < 3) return empty;
   const selected = DEMO_FEATURES.filter((feature) => featureTouchesArea(feature, spec));
 
   const totals = { area_m2: 0, length_m: 0, polygons: 0, lines: 0, points: 0 };
@@ -492,9 +495,13 @@ export function demoPreview(spec: AreaSpec): Preview {
   }
 
   return {
-    count: selected.length,
-    sample: selected.slice(0, 5).map((f) => f.name),
-    unnamed: 0,
+    ...empty,
+    features: selected.length,
+    // Sorted, as the core sorts them, so the demo shows the same five names.
+    sample: selected
+      .map((f) => f.name)
+      .sort()
+      .slice(0, 5),
     totals,
   };
 }

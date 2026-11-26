@@ -228,7 +228,7 @@ impl Library {
     }
 }
 
-fn describe_area(area: &Area) -> String {
+pub(crate) fn describe_area(area: &Area) -> String {
     match area {
         Area::Circle(c) => format!("{:.5}, {:.5} within {:.0} m", c.lon, c.lat, c.radius_m),
         Area::Polygon(ring) => format!("drawn outline, {} corners", ring.len()),
@@ -285,7 +285,7 @@ fn row2(label: &str, value: &str) -> String {
     )
 }
 
-fn clip(value: &str, limit: usize) -> String {
+pub(crate) fn clip(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
         return value.to_string();
     }
@@ -295,7 +295,7 @@ fn clip(value: &str, limit: usize) -> String {
 }
 
 /// UTC timestamp with no date-library dependency.
-fn utc_stamp() -> String {
+pub(crate) fn utc_stamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

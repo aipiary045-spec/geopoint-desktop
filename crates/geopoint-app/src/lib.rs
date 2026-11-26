@@ -27,6 +27,7 @@ pub mod startup;
 pub mod sysinfo;
 pub mod view;
 pub mod windows;
+pub mod xlsx;
 
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
@@ -72,6 +73,8 @@ pub enum LibraryError {
     InsufficientSpace { needed_mb: u64, free_mb: u64 },
     #[error("cancelled")]
     Cancelled,
+    #[error("could not write the workbook: {0}")]
+    Workbook(#[from] rust_xlsxwriter::XlsxError),
 }
 
 /// Which part of an import is running.

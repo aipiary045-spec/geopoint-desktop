@@ -345,8 +345,8 @@ fn two_polygons_in_one_multigeometry_keep_separate_outlines() {
     // outline with the second treated as a hole, the total would be negative.
     let square = 1_237_000.0;
     let expected = 2.0 * square - 0.36 * square;
-    let preview = lib.preview_area(imported.dataset_id, &area).unwrap();
-    assert_eq!(preview.count, 1, "one placemark holds both blocks");
+    let preview = lib.prepare_export(imported.dataset_id, &area).unwrap();
+    assert_eq!(preview.features(), 1, "one placemark holds both blocks");
     assert_eq!(preview.totals.polygons, 1);
     assert_eq!(preview.totals.length_m, 0.0, "outlines are not road length");
     assert!(

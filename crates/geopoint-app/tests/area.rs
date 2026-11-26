@@ -254,7 +254,7 @@ fn a_preview_counts_the_area_and_names_a_few_features() {
     let imported = lib.import(&src, None).unwrap();
 
     let preview = lib
-        .preview_area(
+        .prepare_export(
             imported.dataset_id,
             &Area::Circle(Circle {
                 lon: 0.0,
@@ -264,7 +264,7 @@ fn a_preview_counts_the_area_and_names_a_few_features() {
         )
         .unwrap();
 
-    assert_eq!(preview.count, 1);
+    assert_eq!(preview.features(), 1);
     assert_eq!(preview.sample, vec!["Near & shed".to_string()]);
     assert_eq!(preview.unnamed, 0);
     // The only feature in range is a point, so there is no land or road yet.
@@ -288,7 +288,7 @@ fn a_preview_of_an_empty_area_is_zero_not_an_error() {
     let imported = lib.import(&src, None).unwrap();
 
     let preview = lib
-        .preview_area(
+        .prepare_export(
             imported.dataset_id,
             &Area::Circle(Circle {
                 lon: 40.0,
@@ -297,7 +297,7 @@ fn a_preview_of_an_empty_area_is_zero_not_an_error() {
             }),
         )
         .unwrap();
-    assert_eq!(preview.count, 0);
+    assert_eq!(preview.features(), 0);
     assert!(preview.sample.is_empty());
     assert_eq!(preview.unnamed, 0);
 }
@@ -324,8 +324,8 @@ fn a_preview_uses_the_same_polygon_selection_as_export() {
             lat: 1.0,
         },
     ]);
-    let preview = lib.preview_area(imported.dataset_id, &area).unwrap();
-    assert_eq!(preview.count, 1);
+    let preview = lib.prepare_export(imported.dataset_id, &area).unwrap();
+    assert_eq!(preview.features(), 1);
     assert_eq!(preview.sample, vec!["Near & shed".to_string()]);
 }
 
@@ -339,7 +339,7 @@ fn a_preview_caps_the_sample_and_counts_unnamed_features() {
     let imported = lib.import(&src, None).unwrap();
 
     let preview = lib
-        .preview_area(
+        .prepare_export(
             imported.dataset_id,
             &Area::Circle(Circle {
                 lon: 0.0,
@@ -349,7 +349,11 @@ fn a_preview_caps_the_sample_and_counts_unnamed_features() {
         )
         .unwrap();
 
-    assert_eq!(preview.count, 7, "six named sheds plus one unnamed feature");
+    assert_eq!(
+        preview.features(),
+        7,
+        "six named sheds plus one unnamed feature"
+    );
     assert_eq!(
         preview.sample,
         vec![
@@ -398,7 +402,7 @@ fn a_preview_reports_land_area_and_road_length() {
     let imported = lib.import(&src, None).unwrap();
 
     let preview = lib
-        .preview_area(
+        .prepare_export(
             imported.dataset_id,
             &Area::Circle(Circle {
                 lon: 0.005,
@@ -409,7 +413,8 @@ fn a_preview_reports_land_area_and_road_length() {
         .unwrap();
 
     assert_eq!(
-        preview.count, 3,
+        preview.features(),
+        3,
         "square, road and gate; not the far parcel"
     );
     assert_eq!(preview.totals.polygons, 1);
@@ -465,7 +470,7 @@ fn an_empty_preview_reports_no_land_or_road() {
     let imported = lib.import(&src, None).unwrap();
 
     let preview = lib
-        .preview_area(
+        .prepare_export(
             imported.dataset_id,
             &Area::Circle(Circle {
                 lon: 40.0,
