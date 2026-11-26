@@ -47,6 +47,11 @@ jobs:
       - name: Build the front end
         run: npm run build
 
+      # Vitest covers the pure front-end logic the Rust suite cannot reach:
+      # unit conversion and the strings people read.
+      - name: Test the front end
+        run: npm test
+
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 

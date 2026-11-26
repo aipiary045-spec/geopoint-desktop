@@ -202,6 +202,10 @@ export interface Session {
   ring: [number, number][];
   clip: boolean;
   basemap: string | null;
+  /** Display unit ids (`m`, `km`, `ft`, `mi`); null in a file from before them. */
+  length_unit: string | null;
+  /** Display unit ids (`m2`, `ha`, `acre`, `km2`, `sqmi`); null when unset. */
+  area_unit: string | null;
 }
 
 export interface Settings {
@@ -455,23 +459,10 @@ export async function openFile(path: string): Promise<void> {
   await invoke("open_file", { path });
 }
 
-export function formatArea(m2: number): string {
-  if (m2 <= 0) return "—";
-  if (m2 < 10_000) return `${m2.toFixed(0)} m²`;
-  if (m2 < 1_000_000) return `${(m2 / 10_000).toFixed(2)} ha`;
-  return `${(m2 / 1_000_000).toFixed(2)} km²`;
-}
-
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 MB";
   const mb = bytes / 1_048_576;
   if (mb < 1) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   if (mb < 1024) return `${mb.toFixed(1)} MB`;
   return `${(mb / 1024).toFixed(2)} GB`;
-}
-
-export function formatLength(m: number): string {
-  if (m <= 0) return "—";
-  if (m < 1_000) return `${m.toFixed(0)} m`;
-  return `${(m / 1_000).toFixed(1)} km`;
 }

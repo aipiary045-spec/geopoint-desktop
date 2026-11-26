@@ -14,6 +14,8 @@ fn a_saved_area_round_trips_through_the_file() {
     prefs.session.ring = vec![(-1.5, 53.4), (-1.49, 53.4), (-1.49, 53.41)];
     prefs.session.clip = true;
     prefs.session.basemap = Some("offline".to_string());
+    prefs.session.length_unit = Some("mi".to_string());
+    prefs.session.area_unit = Some("acre".to_string());
     prefs.add_area(
         "  Yard  ",
         Some(7),
@@ -58,6 +60,8 @@ fn an_older_file_missing_new_fields_still_loads() {
     assert_eq!(loaded.session.dataset_id, Some(3));
     assert!(loaded.session.clip);
     assert_eq!(loaded.session.radius_m, None);
+    assert_eq!(loaded.session.length_unit, None);
+    assert_eq!(loaded.session.area_unit, None);
     assert!(loaded.saved_areas.is_empty());
 }
 

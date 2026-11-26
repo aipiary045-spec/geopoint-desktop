@@ -1,7 +1,7 @@
 # GeoPoint — Development Plan
 
 **Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
-partial; Phase 5 partial (the explorer reads filtered pages of the index); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
+partial; Phase 5 partial (the explorer reads filtered pages of the index, and measurements are shown in a chosen unit); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
 browser demo mode now exercises the map, area preview and search from a small fictional dataset.
 Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
@@ -19,7 +19,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
-| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and surfaced in the preview, summary and inspector; the explorer pages through the index with text, type and folder filters, six orders and row→map. Unit switching and the export-ready result object are not started |
+| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map. The export-ready result object is not started |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — the area's features as a quoted CSV table, plus a one-page HTML summary; XLSX and PDF not started |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
@@ -1522,3 +1522,49 @@ because the browser demo has no export result. The role change has no schema
 version of its own: indexes built before it keep their old geometry rows until
 the dataset is re-imported, so a library created earlier would need the KMZ
 imported again to gain the corrected multi-polygon outlines.
+
+### 2026-11-26 (units) — a measurement reads in the unit the reader works in
+
+A chunk of field data is handed to a pipeline contractor who talks in acres and
+miles, while the index stores square metres and metres because that is what the
+measurement code produces and what survives a change of display. Until now the
+display was fixed: area printed m² under 10 000, hectares up to a square
+kilometre, km² above; length printed m or km. Nobody could ask for the units the
+other side uses, and the preview, the explorer and the inspector each formatted
+their own numbers.
+
+* **One table, one conversion.** `src/units.ts` is now the only place a stored
+  value becomes a displayed one, and the only place a unit becomes SI again.
+  Length: m, km, ft, mi. Area: m², ha, acres, km², sq mi. The factors are the
+  definitions rather than approximations (0.3048 m per foot, 1609.344 m per
+  mile, 4046.8564224 m² per acre), which is what makes the round trip exact
+  instead of lucky.
+* **m² and km² stayed in the list** on top of the seven units the plan named.
+  Dropping them would print a 500 m² yard as "0.05 ha" and a 4 000 km² lease as
+  "1,545.00 sq mi"; every requested unit is still selectable.
+* **Saved with the rest of the session.** `length_unit` and `area_unit` join
+  `basemap` in `prefs.json`; a value the current table does not know (an older
+  file, a hand-edited one) falls back to the metric defaults rather than making
+  the app fail to start.
+* **Tests get a front-end layer.** The plan's test strategy asks for "Vitest for
+  pure logic and formatting (units, measurement display)", and there was no such
+  layer: every test so far was Rust. `src/units.test.ts` is table-driven —
+  each unit round-trips SI → unit → SI and unit → SI → unit across seven
+  magnitudes, the defining equalities are asserted exactly (5 280 ft in a mile,
+  640 acres in a square mile, 100 ha in a km²), and the printed strings are
+  pinned per unit, including the dash for zero.
+
+**Checks:** `npx vitest run` **41 passed**; `cargo test --workspace` **230
+passed** (the prefs round-trip test now carries both unit fields, and the
+"older file" test asserts they load as `None`); `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean; `npm run build`
+(tsc + vite) clean. The Linux CI job now runs `npm test` beside the build, so
+this layer is enforced on every push.
+
+**Not verified:** the picker has only been built and type-checked here — no
+window has been opened on this VM, so nobody has seen the two menus or watched
+a number change when one is picked. Nothing about the conversions depends on the
+window, but the control's placement in the sidebar is unreviewed. **Phase 5 is
+still not finished:** its sixth work item, the export-ready result object (the
+current result set plus its measurement summary as one object the Export Center
+consumes), remains unstarted, so Phase 6 cannot assume it exists.

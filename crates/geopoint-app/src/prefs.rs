@@ -76,6 +76,11 @@ pub struct Session {
     pub clip: bool,
     /// `"street"` or `"offline"`.
     pub basemap: Option<String>,
+    /// Display unit ids from the front end's unit table (`m`, `km`, `ft`, `mi`).
+    /// A preference only: the index always stores metres and square metres.
+    pub length_unit: Option<String>,
+    /// Display unit ids (`m2`, `ha`, `acre`, `km2`, `sqmi`).
+    pub area_unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

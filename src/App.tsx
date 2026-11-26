@@ -29,9 +29,7 @@ import {
   explorerFacets,
   explorerPage as loadExplorerPage,
   featureDetail,
-  formatArea,
   formatBytes,
-  formatLength,
   importKmz,
   isDesktop,
   listDatasets,
@@ -51,6 +49,17 @@ import {
   SearchHit,
   Storage,
 } from "./api";
+import type { AreaUnit, LengthUnit } from "./units";
+import {
+  AREA_UNITS,
+  LENGTH_UNITS,
+  areaUnitLabel,
+  formatArea,
+  formatLength,
+  isAreaUnit,
+  isLengthUnit,
+  lengthUnitLabel,
+} from "./units";
 
 type Mode = "circle" | "draw";
 type Basemap = "street" | "offline";
@@ -189,6 +198,10 @@ export default function App() {
   // The offline grid is the default so a normal run makes no network requests.
   // Street tiles are opt-in and everything else works without a connection.
   const [basemap, setBasemap] = useState<Basemap>("offline");
+  // Display units only: the index keeps square metres and metres, so changing
+  // these rewrites no measurement and no saved area.
+  const [lengthUnit, setLengthUnit] = useState<LengthUnit>("km");
+  const [areaUnit, setAreaUnit] = useState<AreaUnit>("ha");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [diag, setDiag] = useState<Diagnostics | null>(null);
@@ -553,6 +566,8 @@ export default function App() {
         if (s.ring.length >= 3) setRing(s.ring);
         setClip(s.clip);
         if (s.basemap === "street" || s.basemap === "offline") setBasemap(s.basemap);
+        if (isLengthUnit(s.length_unit)) setLengthUnit(s.length_unit);
+        if (isAreaUnit(s.area_unit)) setAreaUnit(s.area_unit);
         if (s.dataset_id !== null) setSelected(s.dataset_id);
       } catch (e) {
         setStatus(e instanceof Error ? e.message : String(e));
@@ -579,6 +594,8 @@ export default function App() {
       ring,
       clip,
       basemap,
+      length_unit: lengthUnit,
+      area_unit: areaUnit,
     };
     const timer = window.setTimeout(() => {
       void sessionPut(session).catch((e) =>
@@ -586,7 +603,7 @@ export default function App() {
       );
     }, 700);
     return () => window.clearTimeout(timer);
-  }, [selected, center, radius, mode, ring, clip, basemap, mapReady]);
+  }, [selected, center, radius, mode, ring, clip, basemap, lengthUnit, areaUnit, mapReady]);
 
   const onSaveArea = async () => {
     if (selected === null || !areaReady) return;
@@ -1220,6 +1237,42 @@ export default function App() {
         </section>
 
         <section>
+          <h2>Units</h2>
+          <div className="row2">
+            <label>
+              Land
+              <select
+                value={areaUnit}
+                onChange={(e) => setAreaUnit(e.target.value as AreaUnit)}
+              >
+                {AREA_UNITS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {areaUnitLabel(unit)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Length
+              <select
+                value={lengthUnit}
+                onChange={(e) => setLengthUnit(e.target.value as LengthUnit)}
+              >
+                {LENGTH_UNITS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {lengthUnitLabel(unit)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className="hint">
+            Used by the preview, the explorer and the inspector. The index always stores
+            square metres and metres, so switching a unit never rewrites a measurement.
+          </p>
+        </section>
+
+        <section>
           <div className="section-head">
             <h2>Settings</h2>
             <button className="link" onClick={() => setShowSettings((v) => !v)}>
@@ -1326,11 +1379,11 @@ export default function App() {
               <dl>
                 <div>
                   <dt>Land</dt>
-                  <dd>{formatArea(preview.totals.area_m2)}</dd>
+                  <dd>{formatArea(preview.totals.area_m2, areaUnit)}</dd>
                 </div>
                 <div>
                   <dt>Road</dt>
-                  <dd>{formatLength(preview.totals.length_m)}</dd>
+                  <dd>{formatLength(preview.totals.length_m, lengthUnit)}</dd>
                 </div>
                 <div>
                   <dt>Polygons / lines / points</dt>
@@ -1550,8 +1603,8 @@ export default function App() {
                         <td className="name">{row.name ?? "(no name)"}</td>
                         <td className="dim">{row.folder ?? "—"}</td>
                         <td className="dim">{row.geom_type ?? "—"}</td>
-                        <td className="num">{formatArea(row.area_m2)}</td>
-                        <td className="num">{formatLength(row.length_m)}</td>
+                        <td className="num">{formatArea(row.area_m2, areaUnit)}</td>
+                        <td className="num">{formatLength(row.length_m, lengthUnit)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1608,11 +1661,11 @@ export default function App() {
               </div>
               <div>
                 <dt>Land</dt>
-                <dd>{formatArea(detail.area_m2)}</dd>
+                <dd>{formatArea(detail.area_m2, areaUnit)}</dd>
               </div>
               <div>
                 <dt>Length</dt>
-                <dd>{formatLength(detail.length_m)}</dd>
+                <dd>{formatLength(detail.length_m, lengthUnit)}</dd>
               </div>
               {detail.centroid && (
                 <div>
