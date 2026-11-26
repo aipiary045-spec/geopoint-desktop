@@ -20,7 +20,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV and HTML writers consume, exposed to the window for Phase 6's Export Center. Not virtualised: 100k-row scrolling is still unmeasured |
-| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — the area's features as a quoted CSV table, a one-page HTML summary, and an XLSX workbook of six sheets written from `ExportSelection` and read back by a spreadsheet reader in tests; PDF not started, export cancellation not implemented |
+| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, and a six-sheet XLSX workbook written from `ExportSelection`, read back by a spreadsheet reader in tests, and measured at 100k features (1.18 s, 304 MB peak allocation, 328 MB process peak). The `printpdf` spike proved a ruled table, manual page breaks and an embedded RGB image; the report itself, and cancellable export jobs, are not started. No file has been opened in Excel or a PDF reader |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
 ---
@@ -1674,3 +1674,73 @@ the cells and types, not that Excel renders them the way a person expects. No
 window has been opened, so the button and the reworked preview are unrendered.
 No real KMZ. **Phase 6 is still open** on PDF, on cancellable export jobs, and on
 checking the files in their real applications.
+
+### 2026-11-26 (PDF spike, 100k workbook) — what printpdf can and cannot do yet
+
+The plan asks for a half-day `printpdf` spike before the PDF report's layout is
+committed, and for a measured 100k-feature export before the no-OOM criterion is
+called met. Both ran.
+
+**The spike.** `crates/geopoint-app/tests/pdf_spike.rs` builds the report the KMZ
+export will need — A4, repeated header, a ruled three-column feature table, an
+embedded image, a footer with the page number — and then reads the bytes back
+with `lopdf` and checks the structure. `printpdf 0.13` and `lopdf 0.47` are
+**dev-dependencies**: nothing is linked into the app until a report is actually
+commissioned.
+
+* **Tables work, but they are geometry.** `printpdf`'s low-level `Op` API has no
+  table, no cell, no column widths and no automatic pagination: a table is
+  `DrawLine` rules plus `ShowText` at computed positions. The spike paginates 70
+  rows itself (26 + 26 + 18), repeats the header on each page, and closes the
+  rules on the short last page. `printpdf` also has an HTML layout feature, but
+  its own README calls it evolving; for a report whose numbers must sit under
+  fixed headings, manual placement is the predictable choice.
+* **Page breaks are pages.** A break is a new `PdfPage`; the spike's own row
+  arithmetic decides where. The checks confirm the labels move (Feature 0 only on
+  page 1, Feature 26 on page 2, Feature 52 on page 3) and that the third page
+  carries fewer rows.
+* **Images work without a codec or a file.** A 32 × 8 RGB gradient is generated
+  in code, registered with `add_image`, and placed with `XObjectTransform`; setting
+  `dpi` to 13.55 scales 32 px to 60 mm. No image crate, no PNG, no path. One
+  gotcha: the writer lists the image in **every** page's resource dictionary, so
+  "placed once" has to be asserted from page content (`Do`), not resources.
+* **Text is literal.** Builtin Helvetica writes `(Feature 0) Tj`, so the cell
+  strings are extractable from the content stream; that is how the checks prove
+  the table's contents, not just its lines. A real report still has to choose
+  column widths by hand, because nothing measures text for it.
+* **Checks:** `cargo test -p geopoint-app --test pdf_spike` — 2 tests. They
+  reload the file, assert 3 pages; at least three text shows per row and at least
+  one stroked rule per row on each page; the label boundaries above; exactly one
+  image XObject of 32 × 8 DeviceRGB in page one's resources and `Do` only in page
+  one's content; and that an empty selection still produces one readable page.
+
+**The measurement.** `crates/geopoint-app/src/bin/bench_xlsx.rs` runs in release:
+build a 100 000-point KML with 100 folders and one `ExtendedData` pair per
+feature, import it through the real path, select everything, write the workbook.
+A counting global allocator records peak bytes per phase, because process RSS
+alone cannot say which phase spent them.
+
+| Phase | Time | Peak allocation above the phase's start |
+|---|---|---|
+| Build and write the 100k KML (24.0 MB) | 0.07 s | 45.8 MB |
+| Import into the index | 2.45 s | 1.0 MB |
+| Select and measure the area | 0.38 s | 42.9 MB |
+| **Write the XLSX workbook** | **1.18 s** | **304.3 MB** |
+
+The workbook is 5.9 MB with 100 000 feature rows, 100 000 attribute rows, 100
+folder rows and six sheets. Process peak RSS across all phases: **328.4 MB** on a
+4-core, 7.9 GB Linux VM. So the "100k features without OOM" criterion has a
+number: under a third of a gigabyte, dominated by `rust_xlsxwriter` holding the
+sheet in memory before the atomic write. The allocator counter sees only Rust
+allocations — SQLite allocates through libc — which is why RSS is reported beside
+it as the independent check.
+
+**Not verified:** no PDF reader (Acrobat, Evince, a browser) and no Excel or
+LibreOffice has opened either file, so layout is proven structurally, not
+visually; the spike's table is a fixture, not the real report. The benchmark is
+one run, all features are points (so its area and length totals are zero), and it
+stops at 100k: 400k is unmeasured and Windows is unmeasured. **What the spike
+settles:** manual table geometry and page arithmetic are workable and testable,
+and images embed without an image codec. **What it leaves open:** the report's
+column widths and word wrapping, a map snapshot (the spike's image is generated,
+not rendered), and where the PDF button lives in the window.

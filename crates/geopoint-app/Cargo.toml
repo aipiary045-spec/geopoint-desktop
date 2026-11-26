@@ -16,5 +16,7 @@ thiserror = "2"
 
 [dev-dependencies]
 calamine = "0.38.0"
+lopdf = "0.47.0"
+printpdf = "0.13.0"
 tempfile = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
