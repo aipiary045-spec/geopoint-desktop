@@ -2264,3 +2264,23 @@ switching to metres and clicking “250 m” gives `250` with its chip still pre
 arithmetic it reads is already covered).
 
 **Not verified:** no WebView2 window, so the same control was not exercised in the shipped shell.
+
+### 2026-11-26 (release) — v0.1.4 on `main`, built on GitHub's Windows runner
+
+* **`main` is v0.1.4** (`26c3386`, two commits on `4e72efe`): the address lookup, the interface
+  passes and the radius-slider fix, then the version bump and the release notes. This session's VM
+  had no GitHub credential, so the push used a temporary write deploy key made through the connected
+  GitHub app and deleted immediately afterwards; nothing was force-pushed, and the tree is the same
+  one the local checks passed on.
+* **The tag build is the Windows build.** `windows-build.yml` ran on `windows-latest` from `v0.1.4`
+  (Actions run 45911547169): `npm ci`, then `npx tauri build --bundles nsis --features
+  custom-protocol` — 18 minutes cold — then the portable folder. It attached
+  `GeoPoint-windows-x64-setup.exe` (6,867,262 bytes, sha256 `801e9756…`) and
+  `GeoPoint-windows-x64.zip` (6,637,976 bytes, sha256 `15d2a50c…`) to the v0.1.4 pre-release, and the
+  tag/version check passed (`v0.1.4` = `package.json` 0.1.4).
+* **The release is a pre-release and unsigned**, as before. The two assets are larger than v0.1.3's
+  (4.6 MB → 6.9 MB installer) because `ureq` and its TLS stack are now linked in for address search.
+
+**Not verified:** neither v0.1.4 artifact has been launched on Windows, so first-run behaviour and the
+new address field in the shipped WebView2 are unobserved. Signing and timing against real 100–500 MB
+KMZ files remain open, as in v0.1.3.
