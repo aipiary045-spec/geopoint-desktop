@@ -82,7 +82,9 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$SHIM/link-gcc"
 export CC_x86_64_pc_windows_gnu="$CROSS/usr/bin/x86_64-w64-mingw32-gcc"
 export AR_x86_64_pc_windows_gnu="$CROSS/usr/bin/x86_64-w64-mingw32-ar"
 
-cargo build --release --target "$TARGET" --manifest-path "$ROOT/src-tauri/Cargo.toml"
+# `custom-protocol` embeds the front end; without it the exe opens on the dev
+# URL (localhost:1420) and shows a browser error page.
+cargo build --release --features custom-protocol --target "$TARGET" --manifest-path "$ROOT/src-tauri/Cargo.toml"
 
 mkdir -p "$OUT"
 cp "$ROOT/src-tauri/target/$TARGET/release/geopoint-desktop.exe" "$OUT/GeoPoint.exe"

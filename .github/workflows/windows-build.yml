@@ -38,12 +38,15 @@ jobs:
 
       # The front end is embedded into the exe at compile time, so it has to be
       # built before cargo runs. A plain `cargo build` (not `tauri build`) keeps
-      # this a portable folder rather than an installer.
+      # this a portable folder rather than an installer. `--features
+      # custom-protocol` is what makes the embedding happen at all: without it
+      # Tauri compiles in the dev URL and the window opens on a refused
+      # localhost:1420 connection, which is what v0.1.2 did.
       - name: Build the front end
         run: npm run build
 
       - name: Build the app
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+        run: cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 
       - name: Assemble the portable folder
         shell: pwsh
@@ -84,10 +87,23 @@ jobs:
             never modified, and nothing leaves the computer.
 
             **Also in this build:** click a placemark to inspect it, saved areas and
-            a restored session, an offline grid base map, "show in folder" / "open
-            in Google Earth", and CSV plus a printable HTML summary of the area.
+            a restored session, "show in folder" / "open in Google Earth", and CSV
+            plus a printable HTML summary of the area.
 
-            **Still unverified:** this build has not been launched on a machine yet,
+            **No internet needed.** The map opens on the built-in offline lat/lon
+            grid and requests no tiles, so importing, picking an area, previewing
+            and exporting all work with the network unplugged. Street tiles are an
+            opt-in toggle, and the app never needs them.
+
+            **Fixed in this build:** v0.1.2 (and v0.1.0) opened on
+            `http://localhost:1420` and showed "localhost refused to connect". A
+            plain `cargo build` leaves out Tauri's `custom-protocol` feature,
+            which is what embeds the interface, so the window was asking for a
+            dev-server address that only exists while `npm run dev` runs. This
+            build enables the feature, and a release build now refuses to
+            compile without it.
+
+            **Still unverified:** the fixed build has not been launched yet,
             so a first-run problem is possible. There is no installer and no code
             signing (SmartScreen will warn — More info → Run anyway), and real
             100–500 MB KMZ files have not been timed on Windows.

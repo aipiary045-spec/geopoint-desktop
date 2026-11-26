@@ -1,5 +1,17 @@
 //! The desktop shell: thin commands over `geopoint-app`, which owns all the
 //! behaviour and is tested without a window.
+//!
+//! Build a release with `--features custom-protocol`: that feature is what
+//! embeds the front end, and a release without it opens on the dev URL.
+
+// A release build without `custom-protocol` embeds no front end and asks for
+// `devUrl` (http://localhost:1420) instead, so the window shows a browser
+// "localhost refused to connect" page. Fail the build rather than ship that.
+#[cfg(all(not(debug_assertions), not(feature = "custom-protocol")))]
+compile_error!(
+    "release builds must enable the custom-protocol feature: \
+     cargo build --release --features custom-protocol"
+);
 
 use std::fs::File;
 use std::path::{Path, PathBuf};

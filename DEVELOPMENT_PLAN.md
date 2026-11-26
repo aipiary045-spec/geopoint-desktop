@@ -1280,7 +1280,8 @@ pushing a `v*` tag builds on `windows-latest` with the stable MSVC toolchain, pa
   the same file instead of generating its own.
 * It builds the front end before cargo (Vite output is embedded at compile time) and uses a plain
   `cargo build --release`, not `tauri build`, so the artefact stays a portable folder with no
-  installer.
+  installer. It has to pass `--features custom-protocol` as well (see 2026-11-26); without that
+  feature the front end is not embedded at all.
 * Not done there: `cargo test`, clippy, or an installer. The workflow proves the exe compiles and
   links on Windows; only a run proves it starts.
 
@@ -1366,3 +1367,26 @@ template.
 hides it and this VM has no Windows; `reg.exe` output is tested against samples,
 not against a real machine; the write probe has not met antivirus; and the
 report has not been sent by anyone yet.
+
+### 2026-11-26 (release build) — the window opened on a dev-server URL
+
+The first person to run a release saw Chrome's "Hmmm... can't reach this page —
+localhost refused to connect" inside the GeoPoint window: the exe was asking for
+`http://localhost:1420`, the Vite address that exists only under `tauri dev`.
+
+Cause: Tauri decides at compile time whether to embed `frontendDist` from a **crate
+feature**, `custom-protocol` — `tauri-macros` writes `dev: cfg!(not(feature =
+"custom-protocol"))`, and in dev mode with a `devUrl` in the config the embedded asset
+set is empty, so the window loads that URL instead. `tauri build` passes the feature; a
+plain `cargo build --release`, as the workflow and `scripts/build-windows.sh` used, does
+not. Debug builds are unaffected, which is why nothing showed this until a release ran.
+
+* `src-tauri/Cargo.toml` declares `custom-protocol = ["tauri/custom-protocol"]`, the
+  feature the Tauri template ships for exactly this reason; the workflow and the cross
+  script now pass `--features custom-protocol`.
+* `src-tauri/src/lib.rs` refuses to compile a release without it (`compile_error!`), so a
+  misconfigured build fails in CI instead of shipping an exe whose window is a browser
+  error page.
+
+**Not verified:** the fix rests on the Tauri source and on the compiler, not on a run —
+the first launch of the v0.1.3 exe is the check.
