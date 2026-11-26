@@ -1424,3 +1424,52 @@ the exe with a plain `cargo build` and zipped the folder, so no installer existe
 **Not verified:** neither the installer nor the rebuilt exe has been run. `makensis`
 and the WebView2 bootstrapper are downloaded by the Tauri bundler at build time, so
 the first CI run of this is also the first proof the bundling path works here.
+### 2026-11-26 (area preservation) — paths travel with the chunk
+
+The app's purpose is handing another company one chunk of a field, so the failure
+that matters is a pipeline route or a polygon missing from the file, not a
+missing icon. This pass audited that promise instead of assuming it.
+
+* **A `MultiGeometry` of lines was invisible to area selection.** Import kept its
+  bounding box but stored no geometry rows for its parts, so a multi-part route
+  crossing the middle of the area was never selected, never drawn and measured
+  zero length — while the original file and a whole-dataset export still held
+  it. `finalise` now files those parts as paths. This was the one silent loss
+  found; it is exactly the shape a dissolved pipeline layer takes.
+* **A feature with no location cannot be chosen by geography.** Notes, links,
+  unreadable geometry and an incomplete overlay have no box, so an area export
+  cannot contain them. `Store::unplaced_feature_count` + a warning in
+  `export_dataset` now say how many were left behind, and the last-export panel
+  shows warnings (they were computed and then never displayed). A whole-dataset
+  export still carries those features, markup intact.
+* **A second outline in one `MultiGeometry` was read as a hole.** The index kept
+  polygon rings as a list and derived each role from its position, so two lease
+  blocks in one placemark became one block with a hole where the second block
+  was: drawn wrong, and its land area subtracted instead of added. Rings now
+  carry the role they had in the source (`outer`/`inner`), through both the
+  streaming import and the node tree, so each outline starts its own polygon and
+  only a real `innerBoundaryIs` is a hole.
+* **Preservation is tested, not asserted.** `crates/geopoint-app/tests/preservation.rs`
+  builds a chunk containing a route that crosses with both endpoints outside the
+  area, two `MultiGeometry` legs, a `gx:Track`, a polygon with a hole, SchemaData,
+  line and icon styles, an icon and a `ScreenOverlay` image. It exports the
+  area, re-imports the result through the same reader and compares every
+  placemark byte for byte; totals must still count one polygon, one point and at least three paths. Another exports the whole dataset and proves the
+no-location note survives there; a fourth builds one placemark with two lease
+blocks, the second holed, and checks the preview measures both blocks less the
+hole (about 2.03 km², not a negative figure), that the map draws two polygons
+with the hole on the second, and that the exported markup is unchanged.
+
+**Checks:** `cargo test --workspace` **228 passed** (4 new; one existing
+assertion in `library.rs` now expects the unplaced-overlay warning instead of no
+warnings); `cargo fmt --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean; `npm run build`
+(tsc + vite) clean.
+
+**Not verified:** no real KMZ, no Windows window and no Google Earth here, so the
+byte-for-byte comparison is between two GeoPoint imports of synthetic files; the
+warnings panel is rendered by the window but has only been build-checked here,
+because the browser demo has no export result. The role change has no schema
+version of its own: indexes built before it keep their old geometry rows until
+the dataset is re-imported, so a library created earlier would need the KMZ
+imported again to gain the corrected multi-polygon outlines.

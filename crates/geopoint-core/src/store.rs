@@ -453,6 +453,19 @@ impl Store {
         )?)
     }
 
+    /// Features with no geometry at all: notes, links and placemarks whose
+    /// geometry GeoPoint cannot read. They have no bounding box, so an area
+    /// selection can never reach them, though a whole-dataset export still
+    /// carries their markup.
+    pub fn unplaced_feature_count(&self, dataset_id: DatasetId) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM feature f WHERE f.dataset_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM geometry g WHERE g.feature_id = f.id)",
+            params![dataset_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Bbox prefilter: candidates whose bounds overlap the query rectangle.
     /// Exact geometric refinement happens above this layer.
     pub fn features_in_bbox(
@@ -1519,7 +1532,7 @@ fn insert_geometry_parts(
 ///
 /// The single source of truth for what a path, an outer ring and a hole are,
 /// shared by insertion and by the measurement pass, so the two cannot drift.
-fn geometry_parts(f: &Feature) -> impl Iterator<Item = (&'static str, &str)> {
+fn geometry_parts(f: &Feature) -> impl Iterator<Item = (&str, &str)> {
     // An overlay footprint never has holes: a wrapped box splits into two
     // rings, and both are separate outer parts of the same footprint.
     let overlay = f.geom_type.as_deref() == Some("GroundOverlay");
@@ -1527,11 +1540,8 @@ fn geometry_parts(f: &Feature) -> impl Iterator<Item = (&'static str, &str)> {
         .iter()
         .map(|c| ("path", c.as_str()))
         .chain(f.paths.iter().map(|p| ("path", p.as_str())))
-        .chain(f.rings.iter().enumerate().map(move |(i, ring)| {
-            (
-                if i == 0 || overlay { "outer" } else { "inner" },
-                ring.as_str(),
-            )
+        .chain(f.rings.iter().map(move |(role, ring)| {
+            (if overlay { "outer" } else { role.as_str() }, ring.as_str())
         }))
 }
 

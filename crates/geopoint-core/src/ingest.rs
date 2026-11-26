@@ -1039,23 +1039,41 @@ fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
             _ => None,
         }
     };
-    let rings: Vec<String> = if overlay {
+    // Each ring keeps the role it had in the source, so two polygons in one
+    // `MultiGeometry` stay two outlines instead of the second outline becoming
+    // a hole in the first.
+    let rings: Vec<(String, String)> = if overlay {
         overlay_rings(&c)
+            .into_iter()
+            .map(|text| ("outer".to_string(), text))
+            .collect()
     } else {
         c.coords
             .iter()
             .filter(|(role, _)| role != "path")
-            .map(|(_, t)| t.clone())
+            .map(|(role, text)| (role.clone(), text.clone()))
             .collect()
     };
     let mut paths = c.paths;
     if !c.track_open.is_empty() {
         paths.push(c.track_open.join(" "));
     }
+    // A `MultiGeometry` keeps its line parts in `<coordinates>` under the
+    // default "path" role. Only its polygon rings belong in `rings`, so without
+    // this the feature would keep a bounding box but no geometry at all: it
+    // would never be selected by an area, drawn, measured or exported.
+    if geom_local == Some("MultiGeometry") {
+        paths.extend(
+            c.coords
+                .iter()
+                .filter(|(role, _)| role == "path")
+                .map(|(_, text)| text.clone()),
+        );
+    }
     let mut all: Vec<String> = c.coords.iter().map(|(_, t)| t.clone()).collect();
     all.extend(paths.iter().cloned());
     // An overlay's box footprint is not written in `<coordinates>`; a quad's is.
-    all.extend(rings.iter().cloned());
+    all.extend(rings.iter().map(|(_, text)| text.clone()));
     let bbox = bounds_of(&all);
 
     Feature {

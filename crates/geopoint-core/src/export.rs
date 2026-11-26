@@ -710,6 +710,18 @@ mod db_export {
             return Err(ExportError::EmptySelection);
         }
 
+        // A subset is chosen by geography, so anything without a location
+        // cannot be chosen. Say how many were left behind instead of letting
+        // the operator believe the chunk holds every placemark in the source.
+        if opts.feature_ids.is_some() {
+            let unplaced = store.unplaced_feature_count(dataset_id)?;
+            if unplaced > 0 {
+                warnings.push(format!(
+                    "{unplaced} feature(s) have no location (notes, links or unreadable geometry) and cannot be included in an area export; export the whole dataset to keep them"
+                ));
+            }
+        }
+
         // Clipping rewrites each placemark's geometry in place and drops the
         // features that end up with none, so the output never carries an empty
         // Placemark that Google Earth would show as a phantom entry.

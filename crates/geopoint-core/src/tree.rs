@@ -357,21 +357,25 @@ impl Document {
         } else {
             geom.map(|g| self.nodes[g].qname.clone())
         };
-        let mut rings = Vec::new();
+        let mut rings: Vec<(String, String)> = Vec::new();
         if overlay {
-            rings = self.ground_overlay_rings(id);
+            rings = self
+                .ground_overlay_rings(id)
+                .into_iter()
+                .map(|text| ("outer".to_string(), text))
+                .collect();
         } else if let Some(g) = geom {
             if self.nodes[g].local == "Polygon" {
                 for c in &self.nodes[g].children {
                     let boundary = &self.nodes[*c];
-                    if matches!(
-                        boundary.local.as_str(),
-                        "outerBoundaryIs" | "innerBoundaryIs"
-                    ) {
-                        if let Some(ring) = self.child(*c, "LinearRing") {
-                            if let Some(coords) = self.child_text(ring, "coordinates") {
-                                rings.push(coords);
-                            }
+                    let role = match boundary.local.as_str() {
+                        "outerBoundaryIs" => "outer",
+                        "innerBoundaryIs" => "inner",
+                        _ => continue,
+                    };
+                    if let Some(ring) = self.child(*c, "LinearRing") {
+                        if let Some(coords) = self.child_text(ring, "coordinates") {
+                            rings.push((role.to_string(), coords));
                         }
                     }
                 }
@@ -400,7 +404,7 @@ impl Document {
         }
         // An overlay's footprint is not under a geometry child, so it has to
         // join the bounds inputs explicitly.
-        coord_texts.extend(rings.iter().cloned());
+        coord_texts.extend(rings.iter().map(|(_, text)| text.clone()));
         // A track's positions live in `gx:coord`, not `<coordinates>`, so they
         // have to join the bounds inputs or the placemark has no location.
         coord_texts.extend(paths.iter().cloned());
@@ -675,7 +679,11 @@ pub struct Feature {
     pub style_url: Option<String>,
     pub geom_type: Option<String>,
     pub coords_text: Option<String>,
-    pub rings: Vec<String>,
+    /// Polygon rings as `(role, coordinates)`: `outer` starts a polygon,
+    /// `inner` is a hole in the polygon before it. Several polygons may follow
+    /// one another, so the role must travel with the ring rather than being
+    /// derived from its position.
+    pub rings: Vec<(String, String)>,
     /// `<gx:Track>` positions, one entry per track, as KML coordinate text.
     pub paths: Vec<String>,
     pub attributes: Vec<(String, String)>,

@@ -124,7 +124,15 @@ fn search_then_export_validates_through_the_library() {
     assert_eq!(summary.features, 1);
     assert_eq!(summary.folders, 1);
     assert!(summary.validation_ok, "{:?}", summary.mismatches);
-    assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+    // The only thing to say is that the fixture's incomplete GroundOverlay has
+    // no footprint, so a geographic selection cannot include it; nothing about
+    // the written file is wrong.
+    assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
+    assert!(
+        summary.warnings[0].contains("1 feature(s) have no location"),
+        "{:?}",
+        summary.warnings
+    );
     assert!(out.is_file());
 
     let info = &lib.datasets().unwrap()[0];
