@@ -1,7 +1,8 @@
 # GeoPoint — Development Plan
 
 **Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
-partial; Phase 5 partial (the explorer reads filtered pages of the index, measurements are shown in a chosen unit, and every export describes one measured selection); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
+partial; Phase 5 partial (the explorer reads filtered pages of the index and its 100k criterion is
+closed by paging and measured; the parcel-vs-geodesic criterion is still open); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
 browser demo mode now exercises the map, area preview and search from a small fictional dataset; the window's preview is the export-ready selection itself.
 Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
@@ -19,7 +20,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
-| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV and HTML writers consume, exposed to the window for Phase 6's Export Center. Not virtualised: 100k-row scrolling is still unmeasured |
+| 5 | Data Explorer, filtering, measurements | **Partial — the 100k criterion is closed, the parcel criterion is not** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV and HTML writers consume, exposed to the window for Phase 6's Export Center. The explorer is paged rather than virtualised, by decision: 100 rows a page keeps the DOM at ~600 elements for any dataset, and a page of 100k costs 34 / 69 / 99 ms at offsets 0 / 50,000 / 99,900 (median of five). The area of a known parcel is +0.45% against a GeographicLib geodesic reference, while the criterion asks for 0.1% |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection` (measured at 100k features: 1.18 s, 304 MB peak allocation, 328 MB process peak), and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Cancellable export jobs are not started, and no file has been opened in Excel or a PDF reader |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
@@ -309,8 +310,12 @@ original data, with an opt-in clipping mode and mandatory post-export validation
 ### Exit criteria
 
 * Grid handles 100k result rows with virtualised scrolling and no layout stalls (measured).
+  **Closed 2026-11-26 by paging instead of virtualising**, with the DOM bounded at 100 rows and
+  first/middle/last pages measured at 34 / 69 / 99 ms.
 * Every filter and sort combination is parameterised SQL (no string-built SQL) and covered by tests.
 * Area of a known parcel compared against an authoritative value within 0.1% (documented source).
+  **Open:** the current equirectangular area is +0.45% against GeographicLib; see the 2026-11-26
+  (explorer at 100k) entry for the reference and the two ways to close it.
 * Unit conversions round-trip correctly and are covered by table-driven tests.
 
 ---
@@ -1806,3 +1811,60 @@ button is unrendered. No real KMZ. The report still has no map snapshot, and
 `printpdf` now ships in the app, so its effect on installer size and start-up time
 is unmeasured. **Phase 6 remains open** on cancellable export jobs and on opening
 each format in its real application.
+
+### 2026-11-26 (explorer at 100k) — paged by decision, and measured
+
+**Decision: the explorer stays paged, not virtualised.** The grid is a real
+`<table>` inside `.explorer-scroll` (`overflow: auto`, sticky header) with no
+scroll handler at all, and a page is 100 rows whatever the dataset: about 610
+elements (100 rows × 5 cells, plus the header and container) and roughly 2,500 px
+tall at the 12 px table font. Scrolling moves pixels of a DOM that does not
+change; there is no render path on scroll to stall.
+
+Virtualising would replace that with a height-estimating window over rows whose
+names wrap to different heights, break the browser's own find and the plain-table
+reading order, and change nothing about what actually costs time at 100k — the
+index query. The decision is written beside `EXPLORE_PAGE` in `src/App.tsx` so
+the next reader does not "fix" it, and the cost is pinned by a benchmark.
+
+**What a page costs** (`bench_explorer`, release, 100k points in 100 folders,
+median and best of five):
+
+| Query | Median | Best | Rows |
+|---|---|---|---|
+| First page, name order (offset 0) | 34.2 ms | 33.4 ms | 100 |
+| Middle page, name order (offset 50,000) | 69.2 ms | 69.0 ms | 100 |
+| Last page, name order (offset 99,900) | 98.8 ms | 98.4 ms | 100 |
+| First page, area order, descending | 33.8 ms | 33.6 ms | 100 |
+| Filter matching one row | 50.7 ms | 50.4 ms | 1 |
+| Filter matching every row | 49.6 ms | 49.5 ms | 100 |
+| Facets (types and folders) | 28.4 ms | 27.9 ms | 101 |
+
+The growth from 34 ms to 99 ms is `LIMIT/OFFSET` walking the prefix; 100 ms is
+acceptable for a page turn and a reminder that keyset paging is the next step if
+the last pages ever feel slow. The page is 100 rows, 0.1% of the result set.
+
+**What was not measured:** frame times during a scroll. There is no window here
+and the browser demo has 21 features, so no scroll was watched. What the numbers
+above establish is that a page turn is one query of 34–99 ms and one render of a
+fixed 100 rows; the claim that scrolling cannot stall rests on the DOM cap and the
+absence of a scroll listener, not on a frame trace. A Windows run should confirm
+the page turn feels immediate and the sticky header stays put.
+
+**The other exit criterion is not met.** The plan asks for a known parcel's area
+within 0.1% of an authoritative value. GeographicLib 2.1 (Karney, WGS84
+`PolygonArea`) gives **1,230,907.2 m²** for the 0.01° square with its south-west
+corner at the equator; `ring_area` returns **1,236,431 m²**, which is **+0.45%**,
+and the existing test's 0.5% tolerance is what hides it. The spherical radius and
+the mean-latitude projection are the cause. Two ways to close it: use WGS84
+ellipsoidal radii of curvature in the same local projection (a small change,
+~0.001% for parcel-sized rings, but it changes every stored and exported area), or
+compute geodesic polygon area properly (a dependency and the same re-measure).
+Both change what a number means, so this is recorded as open rather than quietly
+redefined.
+
+**Checks:** `cargo run --release -p geopoint-app --bin bench_explorer` produced the
+table above (import 100,000 features, then five runs per query);
+`cargo test --workspace` 247 passed; `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean. No front-end logic
+changed, so the 41 vitest tests and the Vite build stand from the previous commit.

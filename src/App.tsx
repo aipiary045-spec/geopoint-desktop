@@ -66,7 +66,16 @@ import {
 type Mode = "circle" | "draw";
 type Basemap = "street" | "offline";
 
-/** Rows per explorer page: enough to browse, small enough to send in one go. */
+/**
+ * Rows per explorer page: enough to browse, small enough to send in one go.
+ *
+ * Deliberately paged, not virtualised. A page is 100 rows whatever the dataset,
+ * so the table never grows past ~600 elements, and scrolling it is the browser
+ * moving pixels of an unchanged DOM — there is no scroll handler to stall. A
+ * virtual list would have to estimate the height of wrapped names, break the
+ * browser's own find and change nothing about the real 100k cost, which is the
+ * index query. Measured by `bench_explorer` (see DEVELOPMENT_PLAN.md).
+ */
 const EXPLORE_PAGE = 100;
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
