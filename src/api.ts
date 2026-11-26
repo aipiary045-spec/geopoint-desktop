@@ -91,6 +91,21 @@ export interface ExportResult {
   length_m: number;
 }
 
+/**
+ * The export-ready result set: what an area selects, from which dataset, and
+ * what that selection measures. One object for every writer to describe.
+ */
+export interface ExportSelection {
+  dataset_id: number;
+  dataset_name: string;
+  features: number;
+  sample: string[];
+  unnamed: number;
+  /** Features in the dataset with no location, which an area cannot select. */
+  unplaced: number;
+  totals: Totals;
+}
+
 export type AreaSpec =
   | { kind: "circle"; lon: number; lat: number; radiusM: number }
   | { kind: "polygon"; ring: [number, number][] };
@@ -248,6 +263,20 @@ export async function previewArea(
 ): Promise<Preview> {
   if (!isDesktop) return demoPreview(area);
   return invoke<Preview>("preview_area", { datasetId, area });
+}
+
+/**
+ * Measure an area without writing anything.
+ *
+ * The Export Center holds this between choosing an area and writing files, so
+ * every format reports the same count, land and road.
+ */
+export async function prepareExport(
+  datasetId: number,
+  area: AreaSpec,
+): Promise<ExportSelection> {
+  guard();
+  return invoke<ExportSelection>("prepare_export", { datasetId, area });
 }
 
 export async function exportArea(

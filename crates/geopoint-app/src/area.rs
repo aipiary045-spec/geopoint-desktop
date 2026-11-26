@@ -104,13 +104,13 @@ impl Library {
         progress: &mut dyn FnMut(ExportPhase),
     ) -> Result<AreaExport, AreaError> {
         progress(ExportPhase::Selecting);
-        let ids = match area {
-            Area::Circle(circle) => self.select_circle(dataset_id, circle, usize::MAX)?,
-            Area::Polygon(ring) => self.select_polygon(dataset_id, ring, usize::MAX)?,
-        };
-        if ids.is_empty() {
+        // The same measured object the preview and the tabular writers use, so
+        // the KMZ's "selected" count is the one the user was shown.
+        let selection = self.prepare_export(dataset_id, area)?;
+        if selection.is_empty() {
             return Err(AreaError::NothingSelected);
         }
+        let selected = selection.features();
 
         let clip = match mode {
             ExportMode::WholeFeatures => None,
@@ -122,14 +122,14 @@ impl Library {
 
         let summary = self.export_with_clip_progress(
             dataset_id,
-            Some(ids.clone()),
+            Some(selection.feature_ids),
             output,
             provenance,
             clip,
             progress,
         )?;
         Ok(AreaExport {
-            selected: ids.len(),
+            selected,
             mode,
             summary,
         })
@@ -144,39 +144,14 @@ impl Library {
         dataset_id: DatasetId,
         area: &Area,
     ) -> Result<AreaPreview, AreaError> {
-        let ids = match area {
-            Area::Circle(circle) => self.select_circle(dataset_id, circle, usize::MAX)?,
-            Area::Polygon(ring) => self.select_polygon(dataset_id, ring, usize::MAX)?,
-        };
-        if ids.is_empty() {
-            return Ok(AreaPreview {
-                count: 0,
-                sample: Vec::new(),
-                unnamed: 0,
-                totals: Totals::default(),
-            });
-        }
-
-        let mut unnamed = 0usize;
-        let mut names: Vec<String> = Vec::new();
-        for name in self.store.feature_names(dataset_id, &ids)? {
-            match name.as_deref().map(str::trim) {
-                Some(n) if !n.is_empty() => names.push(n.to_string()),
-                _ => unnamed += 1,
-            }
-        }
-        names.sort();
-        names.truncate(PREVIEW_SAMPLE);
-
-        // Cached at import, so a wide preview is a SQL sum rather than a
-        // geometry parse.
-        let totals = self.store.totals_for(&ids)?;
-
+        // The preview is the same object an export would use, minus the ids:
+        // it cannot report a count or a total the export disagrees with.
+        let selection = self.prepare_export(dataset_id, area)?;
         Ok(AreaPreview {
-            count: ids.len(),
-            sample: names,
-            unnamed,
-            totals,
+            count: selection.features(),
+            sample: selection.sample,
+            unnamed: selection.unnamed,
+            totals: selection.totals,
         })
     }
 }

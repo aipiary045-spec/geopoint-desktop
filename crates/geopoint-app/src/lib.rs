@@ -22,6 +22,7 @@ pub mod clock;
 pub mod crash;
 pub mod prefs;
 pub mod report;
+pub mod selection;
 pub mod startup;
 pub mod sysinfo;
 pub mod view;

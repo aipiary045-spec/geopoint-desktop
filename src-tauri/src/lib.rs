@@ -136,6 +136,19 @@ struct TotalsDto {
     points: usize,
 }
 
+/// The export-ready result set, as the Export Center receives it. The feature
+/// ids stay in Rust: the window only needs what the selection contains.
+#[derive(Serialize)]
+struct SelectionDto {
+    dataset_id: i64,
+    dataset_name: String,
+    features: usize,
+    sample: Vec<String>,
+    unnamed: usize,
+    unplaced: usize,
+    totals: TotalsDto,
+}
+
 #[derive(Serialize)]
 struct PreviewDto {
     count: usize,
@@ -433,6 +446,44 @@ async fn preview_area(
                 polygons: preview.totals.polygons,
                 lines: preview.totals.lines,
                 points: preview.totals.points,
+            },
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Measure what an area would export, without writing anything.
+///
+/// This is the object Phase 6's Export Center holds between "the user picked
+/// this" and "write the KMZ, XLSX and PDF": one result set and one measurement
+/// summary, instead of each writer selecting the area again.
+#[tauri::command]
+async fn prepare_export(
+    app: AppHandle,
+    dataset_id: i64,
+    area: AreaDto,
+) -> Result<SelectionDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let s = lib
+            .prepare_export(dataset_id, &area.to_area())
+            .map_err(err)?;
+        let features = s.features();
+        Ok(SelectionDto {
+            dataset_id: s.dataset_id,
+            dataset_name: s.dataset_name,
+            features,
+            sample: s.sample,
+            unnamed: s.unnamed,
+            unplaced: s.unplaced,
+            totals: TotalsDto {
+                area_m2: s.totals.area_m2,
+                length_m: s.totals.length_m,
+                polygons: s.totals.polygons,
+                lines: s.totals.lines,
+                points: s.totals.points,
             },
         })
     })
@@ -1054,6 +1105,7 @@ pub fn run() {
             import_kmz,
             list_datasets,
             preview_area,
+            prepare_export,
             export_area,
             map_shapes,
             search_features,

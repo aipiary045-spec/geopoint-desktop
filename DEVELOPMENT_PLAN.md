@@ -1,7 +1,7 @@
 # GeoPoint — Development Plan
 
 **Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
-partial; Phase 5 partial (the explorer reads filtered pages of the index, and measurements are shown in a chosen unit); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
+partial; Phase 5 partial (the explorer reads filtered pages of the index, measurements are shown in a chosen unit, and every export describes one measured selection); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
 browser demo mode now exercises the map, area preview and search from a small fictional dataset.
 Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
@@ -19,7 +19,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
-| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map. The export-ready result object is not started |
+| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV and HTML writers consume, exposed to the window for Phase 6's Export Center. Not virtualised: 100k-row scrolling is still unmeasured |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — the area's features as a quoted CSV table, plus a one-page HTML summary; XLSX and PDF not started |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
@@ -1568,3 +1568,52 @@ window, but the control's placement in the sidebar is unreviewed. **Phase 5 is
 still not finished:** its sixth work item, the export-ready result object (the
 current result set plus its measurement summary as one object the Export Center
 consumes), remains unstarted, so Phase 6 cannot assume it exists.
+
+### 2026-11-26 (export-ready selection) — one selection, every writer
+
+Phase 5's last work item. Until now every writer answered "what is in this area?"
+for itself: the map preview selected and measured, the KMZ export selected again,
+`export_area_csv` selected a third time, and each recomputed totals. Two calls
+seconds apart could therefore disagree, and there was nothing for an Export Center
+to hold between the user choosing an area and the files being written.
+
+* **One object.** `crates/geopoint-app/src/selection.rs` defines `ExportSelection`:
+  the dataset and its name, the area, the selected feature ids in document order,
+  the measurement summary (`Totals`), a sorted sample of up to five names, the
+  unnamed count, and `unplaced` — features in the dataset with no location, which
+  an area can never select. `Library::prepare_export` builds it and writes nothing.
+* **One selection path.** `preview_area` now returns the object's own count,
+  sample, unnamed count and totals rather than repeating the queries. The KMZ
+  journey selects through the object too, so `AreaExport::selected` is the number
+  the preview showed, not a second count that happens to match. `export_area_csv`
+  and `export_area_summary` build the object and hand it to the new
+  `export_selection_csv` / `export_selection_summary`, which write from its ids and
+  report its totals instead of re-measuring.
+* **Reports say what an area cannot hold.** The HTML summary gained a
+  "Left out (no location)" row from `unplaced`, so the tabular companion repeats
+  the warning the KMZ export already gives rather than implying every feature in
+  the dataset was selectable.
+* **A seam for Phase 6.** The desktop shell exposes `prepare_export` and
+  `src/api.ts` the matching `ExportSelection` type and `prepareExport` call. The
+  feature ids stay in Rust; the window receives the dataset, count, sample,
+  unnamed/unplaced counts and totals. Phase 6's Export Center is its first caller;
+  the CSV and HTML writers are already consumers inside the app layer.
+* **Tested as one thing.** `crates/geopoint-app/tests/selection.rs` (3 tests)
+  asserts the object's fields against a fixture with a polygon, a line, a named
+  point, an unnamed point, an out-of-area parcel and a note with no geometry; that
+  preparing writes no file; that the CSV has exactly one row per selected feature;
+  that the HTML summary reports the object's totals; and that the KMZ exported from
+  the same area holds the same feature count with area and length within 0.5%.
+  A second test pins an empty area as an empty selection rather than an error, and
+  a third keeps the area-based entry points working through the object.
+
+**Checks:** `cargo test --workspace` **233 passed** (3 new, all in
+`tests/selection.rs`); `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean; `npx vitest run`
+**41 passed**; `npm run build` (tsc + vite) clean. **Not verified:** the shell
+cannot be compiled on this VM (no GTK/glib headers), so the new `prepare_export`
+command is only parsed and rustfmt-checked here — the Windows CI job compiles it
+on every push to `main`. No window has been opened, so nothing shows the object
+yet; the Export Center that consumes it is Phase 6. Still no real KMZ. **Phase 5
+remains partial** on one exit criterion: the explorer pages the index 100 rows at
+a time but does not virtualise, so 100k-row scrolling has not been measured.

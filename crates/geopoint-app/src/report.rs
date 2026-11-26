@@ -13,6 +13,7 @@ use geopoint_core::measure::Totals;
 use geopoint_core::store::DatasetId;
 
 use crate::area::Area;
+use crate::selection::ExportSelection;
 use crate::{write_atomic, Library, LibraryError};
 
 #[derive(Debug, Clone)]
@@ -43,8 +44,20 @@ impl Library {
         area: &Area,
         output: &Path,
     ) -> Result<CsvReport, LibraryError> {
-        let ids = self.select_area(dataset_id, area)?;
-        let rows = self.store().report_rows(&ids)?;
+        let selection = self.prepare_export(dataset_id, area)?;
+        self.export_selection_csv(&selection, output)
+    }
+
+    /// Write an already-measured selection as a CSV table.
+    ///
+    /// The Export Center holds the selection between measuring and writing, so
+    /// the table has exactly the rows whose totals it was shown.
+    pub fn export_selection_csv(
+        &self,
+        selection: &ExportSelection,
+        output: &Path,
+    ) -> Result<CsvReport, LibraryError> {
+        let rows = self.store().report_rows(&selection.feature_ids)?;
         let mut text = String::with_capacity(rows.len() * 160 + 512);
         // Excel needs the BOM to read UTF-8 without mangling names.
         text.push('\u{feff}');
@@ -96,10 +109,19 @@ impl Library {
         area: &Area,
         output: &Path,
     ) -> Result<SummaryReport, LibraryError> {
-        let ids = self.select_area(dataset_id, area)?;
-        let rows = self.store().report_rows(&ids)?;
-        let totals = self.store().totals_for(&ids)?;
-        let dataset = self.store().dataset_name(dataset_id)?;
+        let selection = self.prepare_export(dataset_id, area)?;
+        self.export_selection_summary(&selection, output)
+    }
+
+    /// Write an already-measured selection as a one-page HTML summary.
+    pub fn export_selection_summary(
+        &self,
+        selection: &ExportSelection,
+        output: &Path,
+    ) -> Result<SummaryReport, LibraryError> {
+        let rows = self.store().report_rows(&selection.feature_ids)?;
+        let totals = selection.totals;
+        let dataset = selection.dataset_name.clone();
 
         let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
         for row in &rows {
@@ -145,9 +167,15 @@ impl Library {
         ));
 
         html.push_str("<h2>Selection</h2>\n<table>\n");
-        html.push_str(&row2("Area", &describe_area(area)));
+        html.push_str(&row2("Area", &describe_area(&selection.area)));
         html.push_str(&row2("Features", &rows.len().to_string()));
         html.push_str(&row2("Dataset", &dataset));
+        // An area can only select features that have a location; saying how
+        // many were left out is the report's half of the preservation promise.
+        html.push_str(&row2(
+            "Left out (no location)",
+            &selection.unplaced.to_string(),
+        ));
         html.push_str("</table>\n");
 
         html.push_str("<h2>Contents</h2>\n<table>\n");
@@ -197,21 +225,6 @@ impl Library {
             features: rows.len(),
             totals,
         })
-    }
-}
-
-/// Feature ids the area selects, in document order.
-fn select_ids(lib: &Library, dataset_id: DatasetId, area: &Area) -> Result<Vec<i64>, LibraryError> {
-    match area {
-        Area::Circle(circle) => Ok(lib.select_circle(dataset_id, circle, usize::MAX)?),
-        Area::Polygon(ring) => Ok(lib.select_polygon(dataset_id, ring, usize::MAX)?),
-    }
-}
-
-impl Library {
-    /// Select without exporting; shared by the two report writers.
-    fn select_area(&self, dataset_id: DatasetId, area: &Area) -> Result<Vec<i64>, LibraryError> {
-        select_ids(self, dataset_id, area)
     }
 }
 
