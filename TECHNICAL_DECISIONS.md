@@ -35,6 +35,7 @@ Date of record: 2026-11-24 (Phase 0).
 | ADR-021 | Clipping is an opt-in export mode with its own precision and tagging rules; stored data never changes | Accepted |
 | ADR-022 | Validate every export by re-importing it through the real pipeline and structurally diffing | Accepted |
 | ADR-023 | Record sibling order and document-level elements as positions in the index, so export can restore them | Accepted |
+| ADR-024 | Address lookup is a single-shot Nominatim-compatible client: ≥1 s spacing persisted across restarts, disk cache, ODbL attribution, configurable endpoint; no offline gazetteer in v1 | Accepted |
 
 ---
 
@@ -665,3 +666,76 @@ rather than surfacing in Google Earth.
 **Self-closing elements.** An element written in empty form (`<Style id="x"/>`, `<Placemark/>`)
 produces no `Start`/`End` pair. The ingester handles `Empty` events explicitly, so these are stored
 and re-emitted like any other element; tests cover an empty style and an empty placemark.
+
+---
+
+## ADR-024 — Address lookup is a rate-limited Nominatim client, not an offline gazetteer
+
+**Status.** Accepted (2026-11-26). Refines ADR-011, which chose Nominatim and left the mechanics —
+where the cache lives, how the rate limit survives a restart, what is not stored — open.
+
+**Context.** Phase 4's fourth selection gesture is "find an address". The plan's journey needs a
+point the user can name rather than click, and the app is offline-first: the offline grid is the
+default basemap, no launch needs the network, and ADR-015 rules out accounts and telemetry. A
+geocoder is the one selection feature that cannot be answered from the imported data.
+
+**Options, with the numbers that decided it.**
+
+| Option | What it gives | Why it was not chosen for v1 |
+|---|---|---|
+| Self-hosted Nominatim | Street addresses worldwide, offline once imported | A planet import is 100+ GB in PostgreSQL/PostGIS and needs a running service, regular re-imports (OSM changes daily) and an operator. It cannot ship inside a Tauri installer. |
+| Self-hosted Photon | Search-as-you-type with typo tolerance | Its planet dump is ~90–100 GB plus Java and OpenSearch/PostgreSQL, for the same reasons. Photon's public instance is fair-use only and offers no availability guarantee. |
+| Bundled place-name gazetteer (GeoNames `cities500`, ~5–12 MB zipped, ~200k places, CC-BY 4.0) | Offline lookup of towns, cities and some features | It answers "Springfield", not "1600 Pennsylvania Ave". Street addresses — the input the export journey actually starts from — are the part it cannot do, while still adding a data file, its attribution and a refresh process to every install. Typed coordinates already cover the offline case. |
+| **Nominatim client (chosen)** | Real street addresses, no key, no account | Needs a network; sends the query to a third party, but only when the user asks. Its policy constraints are all implementable in the client. |
+
+The Nominatim policy is the design brief: an absolute maximum of **one request per second for the
+whole application** (not per user), an identifying `User-Agent` or `Referer` ("stock User-Agents as
+set by http libraries will not do"), results **must be cached**, ODbL attribution must be shown, and
+client-side autocomplete and bulk/systematic geocoding are forbidden.
+
+**Decision.** `crates/geopoint-app/src/geocode.rs` is a Nominatim-compatible client with these rules:
+
+* **One search per explicit action.** The window calls it from a button or Enter; nothing in the
+  client or the UI fires on keystroke, and there is no timer or suggestion loop.
+* **Spacing is enforced in the client, from a persisted timestamp.** `spacing_wait(last, now, min)` is
+  a pure function with `MIN_INTERVAL_MS = 1_000`; the last request time lives in the cache database,
+  so restarting the app does not buy a free request. A clock that moved backwards counts as "just
+  asked".
+* **Answers are cached on disk.** `<app-data>/cache/geocode.db` (SQLite, WAL) holds
+  `geocode_cache(key, query, fetched_at, payload)` with a 30-day window and a 2,000-entry cap, keyed
+  by SHA-256 of provider + normalised query + limit, so changing the endpoint never mixes providers.
+  Empty answers and failures are treated differently: "no place found" is a cached answer, a 403 or a
+  timeout is not.
+* **The cache is disposable.** It sits beside `prefs.json`, never in `library.db`: no dataset, export
+  or validation touches it, and deleting `cache/` costs one repeated search.
+* **No query log.** Only the single last-request timestamp is stored. A log of every address typed
+  would be a diary of where the user looked, so ADR-011's "persistent request log" is deliberately
+  not implemented that way.
+* **Identity and attribution.** `User-Agent: GeoPoint/<version> (+https://github.com/aipiary045-spec/geopoint-desktop)`,
+  and `ATTRIBUTION` ("© OpenStreetMap contributors (ODbL)") travels in the command's reply so the
+  window shows it beside the results instead of a front-end constant drifting from the provider.
+* **Failures degrade to the coordinate field.** Network errors read as "address lookup needs an
+  internet connection (…) — type coordinates instead"; 429 becomes "try again in N seconds" using
+  `Retry-After`; anything else names the status. A place whose coordinates are missing, unparseable
+  or outside the world is dropped rather than plotted, and `limit` is clamped to 1..=10 so a caller
+  cannot turn this into a bulk query by accident.
+* **The provider is configurable** through `prefs.json` → `geocode_endpoint` (a self-hosted Nominatim
+  or a proxy); no Settings field yet. Only the Nominatim request/response shape is supported.
+
+The transport is behind the `GeocodeTransport` trait: `ureq` in the shipped build, a fake in tests.
+That is what makes the whole client — spacing, cache, URL, JSON, error mapping — testable without a
+network, and it keeps a future async or system-HTTP transport a one-file change.
+
+**Consequences.** Address search works without a key or an account and obeys the policy by
+construction; the app still starts and exports with no network. What gets worse: the answer depends on
+a donated service with no SLA; a fresh answer can be up to 30 days old; there is no offline address
+search; and the 1 req/s limit is per application, so a widely distributed build would have to point
+at its own instance — the configurable endpoint is the escape hatch, and that is why it exists.
+
+**Rejected.** Bundling a planet-scale geocoder (installer size, an operator, daily re-imports); a
+city-level gazetteer as the whole answer (wrong granularity for the journey); paid geocoders (out of
+scope); autocomplete (forbidden by the policy and would get the app blocked).
+
+**Not covered here.** Reverse geocoding (a click → address label), which is a separate endpoint and a
+separate policy question; Photon's GeoJSON response shape; and the public-instance contact detail a
+wide release should carry.

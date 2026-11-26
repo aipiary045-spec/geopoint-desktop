@@ -2,8 +2,11 @@
   --bg: #0b1017;
   --panel: #121a24;
   --line: #1f2b38;
+  --line-soft: rgba(31, 43, 56, 0.55);
   --text: #e6edf3;
+  --text-dim: #b9c9d8;
   --muted: #8aa0b4;
+  /* Teal is the app acting; amber (in the map layers) is the area being chosen. */
   --accent: #2dd4bf;
   --danger: #f87171;
   font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
@@ -13,7 +16,13 @@
 
 html, body, #root { height: 100%; margin: 0; }
 
-body { background: var(--bg); color: var(--text); }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
 
 .app {
   display: grid;
@@ -24,7 +33,9 @@ body { background: var(--bg); color: var(--text); }
 .panel {
   background: var(--panel);
   border-right: 1px solid var(--line);
-  padding: 18px;
+  /* No bottom padding: the pinned readout bar owns the bottom edge, so no
+     content can peek through a strip beneath it. */
+  padding: 18px 18px 0;
   overflow-y: auto;
   min-height: 0;
   display: flex;
@@ -56,10 +67,17 @@ body { background: var(--bg); color: var(--text); }
   box-shadow: 0 0 0 4px rgba(45, 212, 191, 0.15);
 }
 
+/* Sentence case at reading size: at 11px, tracked capitals made every group
+   look like the same grey label, which is the opposite of hierarchy. */
 h2 {
-  font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em;
-  color: var(--muted); margin: 0 0 8px; font-weight: 600;
+  font-size: 12px; letter-spacing: 0.005em;
+  color: var(--text-dim); margin: 0 0 2px; font-weight: 620;
 }
+
+/* A hairline above each group, so the panel reads as a stack of instrument
+   sections rather than one undifferentiated scroll. */
+.panel > section { border-top: 1px solid var(--line-soft); padding-top: 14px; }
+.panel > section:first-of-type { border-top: 0; padding-top: 0; }
 
 button.primary {
   background: var(--accent); color: #06231f; border: 0; border-radius: 8px;
@@ -111,9 +129,12 @@ input[type="search"] {
 .row:hover { border-color: var(--line); }
 .row.active { border-color: var(--accent); background: rgba(45, 212, 191, 0.08); }
 
-.preview .big { font-size: 30px; margin: 0; font-variant-numeric: tabular-nums; }
-.hint { color: var(--muted); font-size: 11.5px; margin: 0; line-height: 1.5; }
-.sample { font-size: 11.5px; color: #b8c8d6; margin: 0; }
+.big {
+  font-size: 34px; margin: 0; font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em; line-height: 1; font-weight: 600;
+}
+.hint { color: var(--muted); font-size: 12px; margin: 0; line-height: 1.5; }
+.sample { font-size: 12px; color: var(--text-dim); margin: 0; }
 
 dl { margin: 4px 0 0; display: flex; flex-direction: column; gap: 4px; }
 dl div { display: flex; justify-content: space-between; font-size: 12.5px; }
@@ -123,7 +144,7 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .seg {
   background: #0b1017; color: var(--muted); border: 1px solid var(--line);
-  border-radius: 7px; padding: 7px 8px; font-size: 12px; cursor: pointer;
+  border-radius: 7px; padding: 9px 8px; font-size: 12.5px; cursor: pointer;
 }
 .seg.on { color: var(--text); border-color: var(--accent); background: rgba(45, 212, 191, 0.1); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -132,14 +153,18 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 .coord-row { display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 6px; }
 .coord-row input[type="text"] {
   width: 100%; min-width: 0; background: #0b1017; color: var(--text);
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px;
-  font-size: 12.5px; font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 9px;
+  font-size: 13px; font-variant-numeric: tabular-nums;
 }
 .coord-row input[aria-invalid="true"] { border-color: var(--danger); }
 .coord-error { margin: 0; color: var(--danger); font-size: 11.5px; line-height: 1.45; }
+
+/* Address results: the list scrolls, the attribution never does. */
+.addr-results { max-height: 168px; overflow-y: auto; }
+.attribution { margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
 .ghost {
   background: transparent; color: var(--text); border: 1px solid var(--line);
-  border-radius: 7px; padding: 7px 8px; font-size: 12px; cursor: pointer;
+  border-radius: 7px; padding: 8px 10px; font-size: 12.5px; cursor: pointer;
 }
 .ghost:disabled { opacity: 0.4; cursor: not-allowed; }
 
@@ -167,12 +192,12 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 .check input { accent-color: var(--accent); }
 
 .notice {
-  margin: 0; padding: 10px; border-radius: 8px; font-size: 12px; line-height: 1.5;
-  background: rgba(45, 212, 191, 0.08); color: #cbe8e3;
+  margin: 0; padding: 9px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5;
+  background: rgba(138, 160, 180, 0.09); color: var(--text-dim);
+  border: 1px solid var(--line-soft);
 }
 .notice code { font-size: 11px; }
 
-.status { font-size: 12px; color: #cbe8e3; margin: 0; line-height: 1.5; }
 .problems { margin: 0; padding-left: 18px; color: var(--danger); font-size: 11.5px; }
 .warnings { margin: 0; padding-left: 18px; color: #d7a55a; font-size: 11.5px; }
 
@@ -210,16 +235,16 @@ input[type="text"].area-name {
   background: #0b1017; border-radius: 6px; font-size: 10.5px; line-height: 1.45;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.map-note.bottom { top: auto; bottom: 28px; color: #9fb3c6; border-color: var(--line); }
+
 
 .map { position: relative; height: 100%; min-height: 240px; }
 .map-canvas { position: absolute; inset: 0; }
 .map-note {
-  position: absolute; top: 12px; left: 12px; z-index: 2; margin: 0;
-  padding: 7px 10px; border-radius: 7px; font-size: 12px;
+  margin: 0; padding: 7px 10px; border-radius: 7px; font-size: 12px;
   background: rgba(11, 16, 23, 0.88); color: #fbbf24;
   border: 1px solid rgba(251, 191, 36, 0.4);
 }
+.map-note.quiet { color: #9fb3c6; border-color: var(--line); }
 .maplibregl-ctrl-attrib { font-size: 10px; }
 
 .progress { display: flex; flex-direction: column; gap: 6px; }
@@ -272,3 +297,159 @@ select {
   font-size: 11.5px; color: var(--muted);
 }
 .explorer-paging { display: flex; gap: 6px; }
+
+/* ---- The export readout ---------------------------------------------------
+   The count, the measurements and the one action, pinned to the bottom of the
+   panel. Choosing an area is a two-handed job — drag on the map, read the
+   number — so the number and its button must never scroll out of reach. */
+.export-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  margin: 0 -18px;
+  padding: 10px 18px 18px;
+  gap: 6px;
+  /* Opaque, so content scrolling behind reads as a layer instead of a smear. */
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -16px 24px rgba(7, 11, 16, 0.5);
+}
+.export-readout { display: flex; align-items: baseline; gap: 8px; margin: 0; }
+.export-bar .big { font-size: 30px; }
+.export-caption { margin: 0; font-size: 12px; color: var(--text-dim); }
+.export-figures {
+  margin: 0; font-size: 11.5px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.export-figures i { font-style: normal; color: #3d4d5c; padding: 0 3px; }
+.export-sample {
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.label-value {
+  color: var(--text); margin-left: 6px; font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Map chrome ----------------------------------------------------------
+   A scale bar and the pointer's coordinates: the two readings a paper map
+   carries that this app was missing. */
+.map-notes {
+  position: absolute; top: 12px; left: 12px; z-index: 2;
+  display: flex; flex-direction: column; gap: 6px; align-items: flex-start;
+  max-width: min(440px, calc(100% - 96px));
+}
+.map-hud {
+  position: absolute; left: 12px; bottom: 12px; z-index: 2;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; border-radius: 7px; pointer-events: none;
+  background: rgba(11, 16, 23, 0.85); border: 1px solid var(--line);
+  font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums;
+}
+.scale-line {
+  display: inline-block; height: 7px; min-width: 16px;
+  border: 1px solid #93a9bd; border-top: 0; border-radius: 0 0 2px 2px;
+}
+.scale-label { color: var(--text-dim); }
+.hud-gap { width: 1px; height: 12px; background: var(--line); }
+.hud-coords { color: var(--muted); }
+
+/* Configuration sits behind one disclosure: it is visited once, the area
+   controls and the readout are visited every session. */
+.setup { display: flex; flex-direction: column; gap: 14px; }
+.setup > summary {
+  cursor: pointer; font-size: 12px; font-weight: 620; color: var(--text-dim);
+}
+.setup[open] > summary { margin-bottom: 2px; }
+.setup section { border-top: 1px solid var(--line-soft); padding-top: 12px; }
+.setup section:first-of-type { border-top: 0; padding-top: 0; }
+
+/* One visible focus treatment for every control, including the table rows. */
+:where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* The exact centre: two inputs that matter once a session, read out in the
+   summary for the other ninety-nine. */
+.exact summary {
+  cursor: pointer; font-size: 11.5px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.exact[open] summary { margin-bottom: 6px; }
+
+/* Below the split layout the panel is short; the readout keeps the count and
+   the action but drops the detail lines so it cannot eat the panel. */
+@media (max-width: 760px) {
+  .export-bar .export-figures, .export-bar .export-sample { display: none; }
+  .export-bar .big { font-size: 24px; }
+  .export-bar { padding: 8px 18px 12px; }
+}
+
+/* Radius presets: the sizes people actually ask for, in the reader's unit. */
+.presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip {
+  background: #0b1017; color: var(--muted); border: 1px solid var(--line);
+  border-radius: 999px; padding: 4px 9px; font-size: 11.5px; cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.chip:hover { color: var(--text); border-color: #2a3a4a; }
+.chip.on { color: var(--text); border-color: var(--accent); background: rgba(45, 212, 191, 0.1); }
+
+/* Status over the map, not in the panel: a transient message must not move
+   the controls the user is aiming at. */
+.toast {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
+  z-index: 5; display: flex; align-items: flex-start; gap: 8px;
+  max-width: min(620px, calc(100% - 32px));
+  padding: 9px 10px 9px 12px; border-radius: 8px;
+  background: rgba(18, 26, 36, 0.97); border: 1px solid var(--line);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+  font-size: 12.5px; line-height: 1.45; color: var(--text-dim);
+}
+.toast-close {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 16px; line-height: 1; padding: 0 2px;
+}
+
+/* Explorer headers sort, the way a table is expected to. */
+.explorer-table th { padding: 0; }
+.explorer-table th .sort {
+  width: 100%; background: transparent; border: 0; color: inherit;
+  font: inherit; letter-spacing: inherit; text-transform: inherit;
+  text-align: left; padding: 6px 8px; cursor: pointer;
+}
+.explorer-table th.num .sort { text-align: right; }
+.explorer-table th:hover .sort { color: var(--text); }
+.explorer-table th[aria-sort="ascending"],
+.explorer-table th[aria-sort="descending"] { color: var(--text); }
+
+.row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+
+/* The map is keyboard-operable; the ring is how you know it has focus. */
+.maplibregl-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Session messages: what the toasts said, kept where a failure can be re-read. */
+.loglist {
+  list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: 4px; max-height: 190px; overflow-y: auto;
+}
+.loglist li {
+  display: grid; grid-template-columns: 58px 1fr; gap: 8px;
+  font-size: 12px; line-height: 1.45; color: var(--text-dim);
+}
+.loglist time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Narrow panel: the time goes above its message instead of squeezing it. */
+@media (max-width: 900px) {
+  .loglist li { grid-template-columns: 1fr; gap: 0; }
+  .loglist time { font-size: 11px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

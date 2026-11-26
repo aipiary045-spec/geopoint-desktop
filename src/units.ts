@@ -102,6 +102,26 @@ function number(value: number, decimals: number): string {
 }
 
 /**
+ * Four radius sizes worth one click, in metres, for the chosen length unit.
+ *
+ * The sizes are round numbers *in the unit being read* — a quarter mile and
+ * 25 miles for an imperial reader, 250 m and 25 km for a metric one — not one
+ * set of metric values converted and printed with awkward decimals. All four
+ * sit inside the radius control's 100 m – 50 km range in every unit.
+ */
+export function radiusPresets(unit: LengthUnit): number[] {
+  const sizes: Record<LengthUnit, number[]> = {
+    m: [250, 1_000, 5_000, 25_000],
+    km: [0.25, 1, 5, 25],
+    ft: [1_000, 5_000, 10_000, 25_000],
+    mi: [0.25, 1, 5, 25],
+  };
+  // Exactly converted, not rounded: 1,000 ft is 304.8 m, and rounding it to
+  // 305 m would print back as "1,001 ft" — a preset that does not say what it is.
+  return sizes[unit].map((value) => lengthInSi(value, unit));
+}
+
+/**
  * A line length for display. Nothing measured reads "0", so zero and negative
  * values (a point has no length) print a dash instead of a fake number.
  */

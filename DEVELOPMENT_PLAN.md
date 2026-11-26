@@ -15,11 +15,11 @@ measured, limitations written down), and no phase starts until the previous one'
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` (23 ADRs) |
+| 0 | Architecture, stack evaluation, GDAL packaging risk, preservation strategy, documentation | **Complete** — this plan, `PROJECT_ARCHITECTURE.md`, `TECHNICAL_DECISIONS.md` (24 ADRs) |
 | 1 | Tauri foundation, React shell, navigation, local database, storage root | **Built, never run** — six commands, a React shell, app-data storage root and Windows bundle config exist and type-check for Windows. The build VM has no WebKitGTK/GTK headers and the account is not root, so no window has been opened here. A browser demo mode covers the read path. |
 | 2 | KMZ import, preservation, indexing, multiple datasets | **Complete in the core** — streaming ingest, schema v4 index (sibling order, document elements, cached measurements), ZIP safety limits, capability report. 100k features: 69 MB peak, 6.2 s (v3 measured 5.0 s before the measurement columns). 400k: 258 MB, 21 s before caching, not re-measured. No real KMZ has been tested. |
 | 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
-| 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); a typed point now sets the radius centre from the Area panel (decimal, degrees-minutes, DMS, hemisphere letters before or after, either order), parsed by `src/coords.ts` with 27 vitest cases; device GPS and address lookup not started |
+| 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); a typed point now sets the radius centre from the Area panel (decimal, degrees-minutes, DMS, hemisphere letters before or after, either order), parsed by `src/coords.ts` with 27 vitest cases; address lookup is a single-shot Nominatim-compatible client (ADR-024) with ≥1 s spacing persisted across restarts, a 30-day disk cache in `cache/geocode.db`, ODbL attribution, a configurable endpoint and 18 tests behind a fake transport; device GPS not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Complete in the core** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV, HTML and workbook writers consume. The explorer is paged rather than virtualised, by decision: 100 rows a page keeps the DOM at ~600 elements for any dataset, and a page of 100k costs 64 / 141 / 195 ms at offsets 0 / 50,000 / 99,900 (median of five; 34 / 69 / 99 ms on a quieter session). Area now uses WGS84 radii of curvature: a 0.01° square matches GeographicLib to 0.00001% at the equator and at 60°N, and schema v6 recomputes the cached areas of existing indexes (≈0.6–0.7 s per 100k features). No window has opened |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection`, and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Export jobs now report feature counts and can be cancelled (100k workbook: progress ends at 100,000/100,000; cancelling at 50,000 returns in 0.47 s and leaves no file; 2.01 s, 304 MB peak allocation, 324 MB process peak). The remaining criterion is opening the four formats in Excel, a GIS tool and a PDF reader — that needs a Windows machine |
@@ -55,10 +55,11 @@ by `crates/geopoint-app/tests/area.rs`:
 lost. `ExportMode::ClipToArea` cuts them to the boundary, so the file is strictly the area, at the cost
 of losing the outside parts. Neither is silently chosen; the mode is an explicit argument.
 
-**What this journey still lacks:** an address lookup, and any use of the window. The map, the coordinate
-field, the "features in this area" preview with totals, the saved areas and the export buttons all
-exist and type-check, but no window has opened on this machine, so none of them has been used by a
-person. The data path itself is done and tested.
+**What this journey still lacks:** device GPS, and any use of the window. The map, the coordinate
+field, the address field, the "features in this area" preview with totals, the saved areas and the
+export buttons all exist and type-check, but no window has opened on this machine, so none of them has
+been used by a person. The data path itself is done and tested. Address lookup has been exercised
+through its real transport once (one live request, see the progress log) but never from the UI.
 
 ---
 
@@ -229,7 +230,11 @@ round-trip harness green for that dataset's structure.
    DMS), radius presets (1/5/10/15/25/50/100 mi) plus custom value and unit, polygon draw/edit
    (add/move/delete vertices, close, undo), save/reopen/rename/delete selections.
 2. Address search: Nominatim client per ADR-011 (single-shot, rate limiter, cache, attribution,
-   configurable provider, coordinate fallback).
+   configurable provider, coordinate fallback). **Built 2026-11-26** as ADR-024: `geocode.rs` in the
+   app layer, transport injected, ≥1 s spacing persisted in `cache/geocode.db`, 30-day cache, ODbL
+   attribution in the reply, endpoint from `prefs.json` → `geocode_endpoint`, failure text that sends
+   the user to the coordinate field. Not done: reverse geocoding, Photon's response shape, and a
+   Settings field for the endpoint.
 3. Search execution: the two-stage pipeline of ADR-006, antimeridian handling, `inside`/`crosses`/
    `touches` classification, geodesic distances, cross-dataset search.
 4. Results: whole original geometry by default (ADR-008), optional "portion inside" toggle, map
@@ -2080,6 +2085,182 @@ poles and antimeridian, both round-trips through `formatCoordinates` and
 `npx vitest run` — 68 passed in two files. No Rust file changed, so the cargo
 suite was not re-run.
 
-**Not done:** address lookup and device GPS are still absent, so Phase 4 stays
-partial; the field has never been typed into a real window, and the map fly-to
-that follows a parse is unverified visually.
+**Not done:** device GPS is still absent, so Phase 4 stays partial; the field has
+never been typed into a real window, and the map fly-to that follows a parse is
+unverified visually.
+
+### 2026-11-26 (address lookup) — ADR-024, a client behind a checked transport
+
+Phase 4's address gesture is built as ADR-024 records it. The decision was weighed against the two
+offline options first, because "no network" is this app's default posture: a self-hosted Nominatim or
+Photon planet is 90–100+ GB plus a database and daily re-imports; a bundled `cities500` gazetteer is
+5–12 MB but answers towns, not the street address the journey starts from. Both were rejected for v1,
+and the Nominatim client was chosen with the policy's constraints implemented in the client itself.
+
+**What the client does.** `crates/geopoint-app/src/geocode.rs`:
+
+* one request per explicit action, never on keystroke — the policy forbids autocomplete;
+* `spacing_wait` is a pure function and the last request time is persisted in the cache database, so
+  a restart does not reset the 1 s gap;
+* answers cached in `<app-data>/cache/geocode.db` (SQLite, WAL) for 30 days, capped at 2,000 entries,
+  keyed by provider + normalised query + limit, so two providers never mix;
+* `User-Agent: GeoPoint/0.1.3 (+repo URL)`, ODbL attribution in the reply, `limit` clamped to 1..=10;
+* 429 becomes "try again in N seconds" from `Retry-After`, a network failure tells the user to type
+  coordinates, and a place with unusable coordinates is dropped rather than plotted;
+* only the last-request timestamp is stored — not a log of queries, which would be a diary of where
+  the user looked. ADR-011 asked for a "persistent request log"; that part is deliberately not built.
+* the transport is behind `GeocodeTransport`: `ureq` in the app crate, a fake in tests. That is why
+  the spacing, cache, URL, parsing and error mapping are all covered without a network.
+
+**In the window.** The Area panel gains "Search an address" above the coordinate field: a button or
+Enter searches once, the results list shows each place with its Nominatim type, clicking one sets the
+same `setCenter` a map click sets, and the attribution line sits under the list. Errors and "no place
+found" use the existing `.coord-error` line.
+
+**Checks.** `cargo test -p geopoint-app --test geocode` — **18 passed** (cache hit and normalised key,
+TTL expiry, request URL and UA, percent-encoded unicode query, 429 with and without `Retry-After`,
+refusal not cached, transport failure, unreadable body, dropped places, bbox reordering, limit clamp,
+empty query, two searches spaced by the clock, the pure spacing rule, damaged cache row, provider
+keying, endpoint scheme, attribution/UA defaults). `cargo test --workspace` **274 passed** (was 256);
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean;
+`npm run build` (tsc + vite) clean and `npx vitest run` **68 passed**.
+
+**One live request.** Through the real `ureq` transport, from this Linux VM, `Brandenburg Gate, Berlin`
+returned **one** place — "Brandenburger Tor, 1, Pariser Platz, …, Berlin, 10117, Deutschland" at
+52.5162699 / 13.3777034, type `gate`, with a bbox — in 0.18 s, and the request was not refused, so the
+User-Agent and URL shape are accepted by the public service. CI makes no network call: the test suite
+is entirely fake-transport.
+
+**Not verified.** No window, so the field, the results list, the busy/disabled states and the
+attribution line have never been rendered or clicked; `src-tauri` was not compiled here (no GTK on
+this VM, no root), so the new `search_address` command is type-checked only by inspection, exactly
+like every other shell command in this project; one query from one host is not evidence about
+rate-limit behaviour under load; there is no reverse geocoding, no Photon shape, and no Settings field
+for the endpoint (it is `prefs.json` → `geocode_endpoint` for now). The per-application 1 req/s ceiling
+means a widely distributed build has to point at its own instance.
+
+**Next.** Device GPS, which needs a permission path and a Windows run to verify; then Phase 6's open
+criterion — opening the four export formats in their real applications — which still needs Windows.
+
+### 2026-11-26 (interface pass) — the action above the fold, and a map that reads as a map
+
+An interface review with the app actually rendered (dev server in Chromium at 1440×900, 1366×768 and
+760×900) found two problems that no test was going to catch.
+
+**Measured before.** At a 768 px-tall window the panel held **1,662 px** of content, and the one
+action the product exists for — `Export area as KMZ…` — sat about 1,500 px down, below the demo
+notice, the dataset search, the area fields, the saved areas, the explorer blurb, the base map, the
+units and the diagnostics. The offline base map drew a **fixed 10° graticule**, so at the parcel zoom
+every export happens at it drew nothing at all and the canvas read as an empty void.
+
+**What changed.**
+
+* **One export readout, pinned to the panel's bottom edge.** Count, land, road, geometry counts, the
+  sample names, the clip toggle and the Export button in one opaque bar (`position: sticky; bottom:
+  0`), so the number and its action stay in view while the map is dragged. Panel content is now
+  **1,213 px**; at 1366×768 and 1440×900 the bar does not cover the radius control (measured overlap
+  −13 px and −145 px) and the Export button is inside the viewport.
+* **Order follows the job.** Datasets → Area → export feedback → dataset search → saved areas →
+  explorer; the configuration sections (base map, units, storage, first-run check) move behind one
+  `Setup` disclosure, and the longitude/latitude inputs behind an `Exact centre` summary that already
+  reads their values out.
+* **Map chrome, the signature.** An adaptive graticule (30° down to 0.001°, from the visible bounds),
+  a scale bar computed from the map's own projection, and the pointer's coordinates in a bottom-left
+  readout. All three answer "where am I and how big is this?", and all three are written through refs
+  plus `requestAnimationFrame`: a pointer moving across the map must not re-render 1,900 lines of JSX
+  at 60 Hz.
+* **Type and colour.** Section headings move from 11 px tracked capitals to 12 px sentence case with a
+  hairline rule between groups; body 13.5 px, hints 12 px, tabular numerals wherever a number can
+  change, the radius label carries its unit, and longitude/latitude are labelled in degrees. Teal is
+  now the app acting, amber is the area being chosen; the demo banner left the panel for the map and
+  lost its teal tint, and every interactive control gained one `:focus-visible` ring.
+
+**Verified in the browser** (the authenticated dev-server preview, Chromium through Playwright):
+`npx tsc --noEmit` clean, `npm run build` clean, `npx vitest run` **68 passed**, no console errors;
+the graticule, scale bar (`500 m` / `1 km` at the demo zooms), cursor readout (`53.399949,
+−1.491867`), the pinned bar and the narrow layout all rendered and were measured as above.
+
+**Not verified.** No Tauri window (this VM has no GTK and the account is not root), so this is
+Chromium's rendering of the WebView's target, not WebView2's; keyboard traversal and the focus ring
+were not exercised; hover coordinates and the scale bar have no automated test, so a regression there
+would be caught only by looking again. The street basemap still requests OSM tiles directly from the
+WebView — ADR-010 wants the `geopoint://tile` proxy, which does not exist yet — so a browser preview
+with street tiles selected is not how the shipped app is meant to fetch them.
+
+### 2026-11-26 (interface pass 2) — keyboard, table, and the small frictions
+
+Second pass over the same rendering, aimed at the interactions a repeated job runs into rather than at
+layout.
+
+* **Radius presets.** Four chips — 250 m, 1 km, 5 km, 25 km — labelled through `formatLength`, so they
+  read `0.25 / 1.00 / 5.00 / 25.00 km` in kilometres and follow the reader when they switch to miles or
+  feet. The active size is marked with `aria-pressed`, and the row fits one line at the panel's width.
+* **Status is a toast, not a paragraph.** Messages move over the map (`role="status"`, dismiss button,
+  9-second auto-clear) instead of occupying a line in the panel and pushing the controls down. The
+  panel line was also being overwritten by the next action, which is how a failure could disappear
+  unread.
+* **Sortable explorer headers.** Name, Folder, Type, Land and Length are buttons with `aria-sort` and
+  an arrow; clicking the active column flips direction. They share one `sortBy` with the existing
+  picker, so the two cannot disagree, and "Document order" stays reachable through the picker.
+* **Escape closes what covers the map** — the inspector first, then the explorer.
+* **Copy coordinates** in the inspector, with the refusal case (no clipboard permission) reported as a
+  toast rather than a silent no-op.
+* **The chrome maths moved into `src/mapwidgets.ts`** (`graticuleStep`, `scaleBar`, `metresBetween`)
+  with 10 vitest cases, because a scale bar that lies is worse than no scale bar and nothing else
+  would have caught it.
+
+**Verified in Chromium:** clicking `10.00 km` set the radius field to 10000 and re-measured the area
+(22 features, 267.01 ha); a feature click opened the inspector; Copy produced the toast “Coordinates
+copied.”; the toast disappeared after 9.2 s and by its close button; Escape removed the inspector; the
+Land header took `aria-sort="ascending"` and the table kept its 22 rows; the chips render in one row
+and the toast does not overlap the map notes at 1440×900. `npx tsc --noEmit` and `npm run build` clean,
+`npx vitest run` **78 passed** (was 68).
+
+**Not verified:** no WebView2 window; screen-reader announcements (`role="status"`, `aria-sort`,
+`aria-pressed`) are set but were not heard; keyboard-only traversal of the whole panel is untested.
+
+### 2026-11-26 (interface pass 3) — the map without a mouse, messages that outlive the toast
+
+* **Radius presets follow the unit.** `radiusPresets(unit)` in `units.ts` returns four round sizes
+  *in the unit being read* — 250 m / 1 / 5 / 25 km, ¼ / 1 / 5 / 25 mi, 1 000 / 5 000 / 10 000 / 25 000 ft
+  — converted exactly, because rounding to whole metres breaks the promise: 1 000 ft is 304.8 m, and
+  305 m prints back as “1,001 ft”. The numeric radius field now takes a fractional radius (`step="any"`)
+  and shows one decimal, since a mile is 1,609.344 m.
+* **The map is a keyboard surface.** The canvas has a tabindex, an accessible name (“Use the arrow keys
+  to pan and plus or minus to zoom”), a `:focus-visible` ring, and the Area hint says so.
+* **Messages outlive their toast.** The last twenty are kept for the session (newest first, repeats
+  collapsed) in a new Setup → Messages section with timestamps and Clear, so a failure is still readable
+  after the nine-second toast has gone.
+* **`prefers-reduced-motion`** turns transitions off.
+
+**Verified in Chromium at 1440×900:** the chips relabel on a unit change (km → mi → km) and clicking
+“1.00 mi” sets a radius of 1609.344, shown as 1609.3; with the canvas focused, `=` zooms and the scale
+bar follows 1 km → 500 m → 200 m and back, and ArrowRight changes the rendered canvas (pan works); Copy in
+the inspector raises “Coordinates copied.” and Setup → Messages then shows “06:05 PM Coordinates copied.”
+on one line. `npx tsc --noEmit` and `npm run build` clean, `npx vitest run` **82 passed** (four new cases
+for the presets).
+
+**Not verified:** no WebView2 window; the toast sits over the inspector at very narrow widths (the 384 px
+fallback, not the desktop window); arrow-key panning was confirmed by the canvas pixels changing, not by
+reading the camera, because the panel's centre readout reflects the chosen centre rather than the live
+map; screen-reader announcements were not heard.
+
+### 2026-11-26 (interface pass 3 fix) — the slider can hold the number the chip promised
+
+* **The radius slider was a 100 m grid.** `step={100}` on a 100–50,000 m range meant a preset could
+  set 1,609.344 m but the thumb's nearest legal value was 1,600: the control disagreed with the readout,
+  and any movement snapped the radius to the grid and released the chip that had set it. The range input
+  now carries exact metres (`step="any"`, rounded to a tenth of a metre on drag), so 250 m and
+  1,609.344 m sit on their own values and the chip stays pressed.
+* **`step="any"` changes the arrow-key step** to about (max−min)/100 ≈ 499 m, so `nudgeRadius`
+  intercepts the four arrows and keeps the familiar 100 m nudge; Home, End, PageUp and PageDown keep the
+  browser's own behaviour.
+
+**Verified in Chromium at 1440×900:** Length set to miles and the “1.00 mi” chip clicked leaves the range
+input at `1609.344`, the chip `aria-pressed="true"` and the readout “1.00 mi”; ArrowRight then gives
+`1709.344`, no pressed chip and “1.06 mi”, so the keyboard nudge is 100 m rather than the step-"any" jump;
+switching to metres and clicking “250 m” gives `250` with its chip still pressed. `npx tsc --noEmit` and
+`npm run build` clean, `npx vitest run` **82 passed** (unchanged; the slider is markup, and the preset
+arithmetic it reads is already covered).
+
+**Not verified:** no WebView2 window, so the same control was not exercised in the shipped shell.

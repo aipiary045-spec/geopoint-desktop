@@ -20,6 +20,7 @@
 pub mod area;
 pub mod clock;
 pub mod crash;
+pub mod geocode;
 pub mod pdf;
 pub mod prefs;
 pub mod report;

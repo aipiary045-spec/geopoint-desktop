@@ -13,6 +13,7 @@ import {
   lengthFromSi,
   lengthInSi,
   lengthUnitLabel,
+  radiusPresets,
   type AreaUnit,
   type LengthUnit,
 } from "./units";
@@ -141,6 +142,56 @@ describe("reading a preference back", () => {
     }
     for (const unit of AREA_UNITS) {
       expect(areaUnitLabel(unit).length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("radiusPresets", () => {
+  it("gives round sizes in the unit being read", () => {
+    expect(radiusPresets("m").map((m) => formatLength(m, "m"))).toEqual([
+      "250 m",
+      "1,000 m",
+      "5,000 m",
+      "25,000 m",
+    ]);
+    expect(radiusPresets("km").map((m) => formatLength(m, "km"))).toEqual([
+      "0.25 km",
+      "1.00 km",
+      "5.00 km",
+      "25.00 km",
+    ]);
+    expect(radiusPresets("mi").map((m) => formatLength(m, "mi"))).toEqual([
+      "0.25 mi",
+      "1.00 mi",
+      "5.00 mi",
+      "25.00 mi",
+    ]);
+    expect(radiusPresets("ft").map((m) => formatLength(m, "ft"))).toEqual([
+      "1,000 ft",
+      "5,000 ft",
+      "10,000 ft",
+      "25,000 ft",
+    ]);
+  });
+
+  it("converts exactly, so a preset reads back as the number on the chip", () => {
+    expectClose(radiusPresets("mi")[1], 1_609.344);
+    expectClose(radiusPresets("ft")[0], 304.8);
+  });
+
+  it("stays inside the radius control's range in every unit", () => {
+    for (const unit of LENGTH_UNITS) {
+      for (const metres of radiusPresets(unit)) {
+        expect(metres).toBeGreaterThanOrEqual(100);
+        expect(metres).toBeLessThanOrEqual(50_000);
+      }
+    }
+  });
+
+  it("is ordered smallest first", () => {
+    for (const unit of LENGTH_UNITS) {
+      const presets = radiusPresets(unit);
+      expect([...presets].sort((a, b) => a - b)).toEqual(presets);
     }
   });
 });

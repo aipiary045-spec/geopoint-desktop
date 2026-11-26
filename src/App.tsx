@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
+  AddressResult,
   AreaSpec,
   Dataset,
   Diagnostics,
@@ -42,6 +44,7 @@ import {
   prepareExport,
   revealFile,
   saveDiagnostics,
+  searchAddress,
   searchFeatures,
   sessionGet,
   sessionPut,
@@ -52,6 +55,7 @@ import {
   Storage,
 } from "./api";
 import { formatCoordinates, parseCoordinates } from "./coords";
+import { graticuleStep, metresBetween, scaleBar } from "./mapwidgets";
 import type { AreaUnit, LengthUnit } from "./units";
 import {
   AREA_UNITS,
@@ -62,6 +66,7 @@ import {
   isAreaUnit,
   isLengthUnit,
   lengthUnitLabel,
+  radiusPresets,
 } from "./units";
 
 type Mode = "circle" | "draw";
@@ -82,33 +87,65 @@ const EXPLORE_PAGE = 100;
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
 
 /**
- * A plain lat/lon grid for the offline base map.
+ * A lat/lon grid for the offline base map, generated only where it is seen.
  *
  * Without a network there are no tiles, and a blank canvas makes it impossible
- * to tell where you are or which way is north. The grid costs no requests and
+ * to tell where you are or how big the area is. The grid costs no requests and
  * every data layer, the drawn area and the export keep working over it.
  */
-function graticule(): FeatureCollection {
+function graticule(bounds: maplibregl.LngLatBounds, step: number): FeatureCollection {
+  if (!(step > 0)) return { type: "FeatureCollection", features: [] };
+  const west = Math.max(-180, Math.floor(bounds.getWest() / step) * step);
+  const east = Math.min(180, Math.ceil(bounds.getEast() / step) * step);
+  const south = Math.max(-85, Math.floor(bounds.getSouth() / step) * step);
+  const north = Math.min(85, Math.ceil(bounds.getNorth() / step) * step);
   const features: unknown[] = [];
-  for (let lon = -180; lon <= 180; lon += 10) {
-    const line: [number, number][] = [];
-    for (let lat = -80; lat <= 80; lat += 10) line.push([lon, lat]);
+  // A guarded loop: a wild zoom or a NaN bound must not spin here.
+  const columns = Math.min(200, Math.round((east - west) / step));
+  const rows = Math.min(200, Math.round((north - south) / step));
+  for (let i = 0; i <= columns; i++) {
+    const lon = west + i * step;
     features.push({
       type: "Feature",
       properties: {},
-      geometry: { type: "LineString", coordinates: line },
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [lon, south],
+          [lon, north],
+        ],
+      },
     });
   }
-  for (let lat = -80; lat <= 80; lat += 10) {
-    const line: [number, number][] = [];
-    for (let lon = -180; lon <= 180; lon += 10) line.push([lon, lat]);
+  for (let j = 0; j <= rows; j++) {
+    const lat = south + j * step;
     features.push({
       type: "Feature",
       properties: {},
-      geometry: { type: "LineString", coordinates: line },
+      geometry: {
+        type: "LineString",
+        coordinates: [
+          [west, lat],
+          [east, lat],
+        ],
+      },
     });
   }
   return { type: "FeatureCollection", features };
+}
+
+/**
+ * A round scale bar for the current zoom.
+ *
+ * Measured from the map's own projection rather than from a tile-size formula,
+ * so it stays right whatever the tile size or projection is. The choosing is
+ * in `mapwidgets.ts`, where it can be tested without a map.
+ */
+function scaleFor(m: maplibregl.Map): { px: number; label: string } {
+  const y = Math.round((m.getCanvas().clientHeight || 600) / 2);
+  const a = m.unproject([120, y]);
+  const b = m.unproject([220, y]);
+  return scaleBar(metresBetween([a.lng, a.lat], [b.lng, b.lat]) / 100);
 }
 
 function progressLabel(p: Progress): string {
@@ -142,6 +179,8 @@ function progressPercent(p: Progress): number | null {
 /** Screen distance between traced points; keeps a freehand outline affordable. */
 const TRACE_STEP_PX = 6;
 const MAX_TRACE_POINTS = 2_000;
+
+
 
 function hitVertex(m: maplibregl.Map, point: maplibregl.Point): boolean {
   if (!m.getLayer("vertices")) return false;
@@ -182,6 +221,12 @@ export default function App() {
   const traced = useRef(false);
   const draggingVertex = useRef<number | null>(null);
   const lastTracePoint = useRef<maplibregl.Point | null>(null);
+  // Map chrome is written straight into the DOM: the cursor readout changes on
+  // every pointer move, and a 60 Hz React update would re-render the panel.
+  const scaleLine = useRef<HTMLSpanElement | null>(null);
+  const scaleLabel = useRef<HTMLSpanElement | null>(null);
+  const cursorCoords = useRef<HTMLSpanElement | null>(null);
+  const gridStep = useRef(graticuleStep(6));
 
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -196,12 +241,22 @@ export default function App() {
   const [clip, setClip] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  // Outlives the toast: a failed export should still be readable after nine
+  // seconds. Memory only, and capped — this is not a log file.
+  const [log, setLog] = useState<{ at: string; text: string }[]>([]);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   // Coordinates typed or pasted into the Area panel. Kept beside the centre
   // rather than inside it so a half-typed pair never becomes a map position.
   const [coordText, setCoordText] = useState("");
   const [coordError, setCoordError] = useState<string | null>(null);
+  // Address lookup: one request per press, never per keystroke, so the text
+  // lives here and only the button or Enter calls the provider.
+  const [addrText, setAddrText] = useState("");
+  const [addrResults, setAddrResults] = useState<AddressResult[]>([]);
+  const [addrAttribution, setAddrAttribution] = useState<string | null>(null);
+  const [addrError, setAddrError] = useState<string | null>(null);
+  const [addrBusy, setAddrBusy] = useState(false);
   const [storage, setStorage] = useState<Storage | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [viewInfo, setViewInfo] = useState<{
@@ -291,7 +346,8 @@ export default function App() {
             tileSize: 256,
             attribution: "© OpenStreetMap contributors",
           },
-          grid: { type: "geojson", data: graticule() as never },
+          // Filled on load and on every zoom by the chrome handler below.
+          grid: { type: "geojson", data: empty() as never },
         },
         layers: [
           { id: "bg", type: "background", paint: { "background-color": "#0b1017" } },
@@ -303,12 +359,22 @@ export default function App() {
             type: "line",
             source: "grid",
             layout: { visibility: "none" },
-            paint: { "line-color": "#233242", "line-width": 1 },
+            paint: { "line-color": "#1b2836", "line-width": 1 },
           },
         ],
       },
     });
     map.current = m;
+
+    // The canvas is the map's keyboard surface. MapLibre already pans with the
+    // arrow keys and zooms with +/- once it has focus; it just had no name and
+    // no focus ring of its own.
+    const canvas = m.getCanvas();
+    canvas.setAttribute("tabindex", "0");
+    canvas.setAttribute(
+      "aria-label",
+      "Area map. Use the arrow keys to pan and plus or minus to zoom.",
+    );
 
     m.on("load", () => {
       m.addSource("features", { type: "geojson", data: empty() as never });
@@ -372,6 +438,45 @@ export default function App() {
       setMapReady(true);
     });
 
+    // Survey chrome: a scale bar, the pointer's position and a graticule that
+    // follows the zoom. All three answer "where am I and how big is this?",
+    // which is the question an area export starts with.
+    let frame = 0;
+    const paintChrome = () => {
+      frame = 0;
+      const scale = scaleFor(m);
+      if (scaleLine.current) scaleLine.current.style.width = `${scale.px}px`;
+      if (scaleLabel.current) scaleLabel.current.textContent = scale.label;
+      const step = graticuleStep(m.getZoom());
+      if (step !== gridStep.current) {
+        gridStep.current = step;
+        const grid = m.getSource("grid") as maplibregl.GeoJSONSource | undefined;
+        grid?.setData(graticule(m.getBounds(), step) as never);
+      }
+    };
+    const scheduleChrome = () => {
+      if (frame === 0) frame = requestAnimationFrame(paintChrome);
+    };
+    m.on("load", () => {
+      const grid = m.getSource("grid") as maplibregl.GeoJSONSource | undefined;
+      grid?.setData(graticule(m.getBounds(), gridStep.current) as never);
+      scheduleChrome();
+    });
+    m.on("move", scheduleChrome);
+    m.on("zoom", scheduleChrome);
+    m.on("mousemove", (e) => {
+      if (cursorCoords.current) {
+        cursorCoords.current.textContent = formatCoordinates({
+          lat: e.lngLat.lat,
+          lon: e.lngLat.lng,
+        });
+      }
+    });
+    m.on("mouseout", () => {
+      if (cursorCoords.current) cursorCoords.current.textContent = "—";
+    });
+    scheduleChrome();
+
     // Drawing uses mousedown/mousemove/mouseup so a traced drag is not also
     // counted as a click. A press that never moves is a single corner.
     m.on("mousedown", (e) => {
@@ -434,6 +539,7 @@ export default function App() {
     m.on("moveend", () => void loadShapes());
 
     return () => {
+      if (frame !== 0) cancelAnimationFrame(frame);
       m.remove();
       map.current = null;
     };
@@ -840,6 +946,18 @@ export default function App() {
   };
 
   /** Open a feature from the explorer: same inspector, plus a fly-to. */
+  // The clipboard is a convenience, not a promise: say so when it is refused.
+  const copyCoordinates = async (point: [number, number]) => {
+    try {
+      await navigator.clipboard.writeText(
+        formatCoordinates({ lat: point[1], lon: point[0] }),
+      );
+      setStatus("Coordinates copied.");
+    } catch {
+      setStatus("This window does not allow clipboard access.");
+    }
+  };
+
   const openFromExplorer = async (id: number) => {
     try {
       const d = await featureDetail(id);
@@ -927,6 +1045,50 @@ export default function App() {
       zoom: 14,
       duration: 500,
     });
+  };
+
+  // The radius slider runs on exact metres so a preset can sit on its own
+  // value; with step="any" its arrow keys would otherwise jump (max−min)/100,
+  // about 499 m, so keep the familiar 100 m nudge.
+  const nudgeRadius = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    const delta =
+      event.key === "ArrowLeft" || event.key === "ArrowDown"
+        ? -100
+        : event.key === "ArrowRight" || event.key === "ArrowUp"
+          ? 100
+          : 0;
+    if (delta === 0) return;
+    event.preventDefault();
+    setRadius((r) => Math.min(50_000, Math.max(100, r + delta)));
+  };
+
+  // One deliberate search. The provider is rate-limited and cached in Rust, so
+  // repeating a result set costs nothing and two presses cannot exceed 1 req/s.
+  const findAddress = async () => {
+    const text = addrText.trim();
+    if (text === "" || addrBusy) return;
+    setAddrBusy(true);
+    setAddrError(null);
+    try {
+      const found = await searchAddress(text, 5);
+      setAddrResults(found.results);
+      setAddrAttribution(found.attribution);
+      if (found.results.length === 0) {
+        setAddrError(`No place found for “${text}”.`);
+      }
+    } catch (e) {
+      setAddrResults([]);
+      setAddrError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAddrBusy(false);
+    }
+  };
+
+  // A found place becomes the same centre a map click sets.
+  const goToAddress = (place: AddressResult) => {
+    setMode("circle");
+    setCenter([place.lon, place.lat]);
+    map.current?.flyTo({ center: [place.lon, place.lat], zoom: 14, duration: 600 });
   };
 
   const goToHit = (hit: SearchHit) => {
@@ -1043,7 +1205,56 @@ export default function App() {
     }
   };
 
+  // One way to order the explorer, whether the pointer is on a column header
+  // or the sort picker: a click on the active column flips the direction.
+  const sortBy = (key: ExplorerSort) => {
+    setExploreOffset(0);
+    if (exploreSort === key) {
+      setExploreDesc((v) => !v);
+    } else {
+      setExploreSort(key);
+      setExploreDesc(false);
+    }
+  };
+  const sortMark = (key: ExplorerSort) =>
+    exploreSort === key ? (exploreDesc ? " \u2193" : " \u2191") : "";
+  const ariaSort = (key: ExplorerSort): "ascending" | "descending" | "none" =>
+    exploreSort === key ? (exploreDesc ? "descending" : "ascending") : "none";
+
+  // A message that never clears is a message nobody reads twice.
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(null), 9_000);
+    return () => clearTimeout(timer);
+  }, [status]);
+
+  // Every message is kept for the session, newest first, skipping repeats.
+  useEffect(() => {
+    if (!status) return;
+    const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    setLog((prev) =>
+      prev[0]?.text === status ? prev : [{ at, text: status }, ...prev].slice(0, 20),
+    );
+  }, [status]);
+
+  // Escape closes whatever is covering the map, newest first.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (detail) setDetail(null);
+      else if (exploreOpen) setExploreOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detail, exploreOpen]);
+
   const current = datasets.find((d) => d.id === selected);
+  // One short, true sentence under the readout when there is no count yet.
+  const noAreaReason = !current
+    ? "Import a KMZ to begin"
+    : !areaReady
+      ? "Add at least three corners"
+      : "Measuring the area…";
   const percent = progress ? progressPercent(progress) : null;
 
   return (
@@ -1057,43 +1268,10 @@ export default function App() {
           </div>
         </header>
 
-        {!isDesktop && (
-          <p className="notice">
-            Demo mode: a small fictional dataset is loaded, so the map, area preview
-            and search all work. Importing and exporting need the desktop app (
-            <code>npm run tauri dev</code>).
-          </p>
-        )}
-
         <button className="primary" onClick={onImport} disabled={!isDesktop || busy !== null}>
           Import KMZ…
         </button>
 
-        <section>
-          <h2>Find a place</h2>
-          <input
-            type="search"
-            placeholder="Name or description…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            disabled={selected === null}
-          />
-          {query.trim().length >= 2 && hits.length === 0 && (
-            <p className="hint">No matching features in this dataset.</p>
-          )}
-          {hits.length > 0 && (
-            <ul className="hits">
-              {hits.map((hit) => (
-                <li key={hit.id}>
-                  <button className="hit" onClick={() => goToHit(hit)}>
-                    <strong>{hit.name ?? "(no name)"}</strong>
-                    {hit.folder && <span>{hit.folder}</span>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
 
         {datasets.length > 0 && (
           <section>
@@ -1155,6 +1333,50 @@ export default function App() {
           {mode === "circle" ? (
             <>
               <label>
+                Search an address
+                <div className="coord-row">
+                  <input
+                    type="search"
+                    placeholder="Address or place name"
+                    value={addrText}
+                    onChange={(e) => setAddrText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void findAddress();
+                    }}
+                    disabled={addrBusy}
+                  />
+                  <button
+                    className="ghost"
+                    onClick={() => void findAddress()}
+                    disabled={addrBusy || addrText.trim() === ""}
+                  >
+                    {addrBusy ? "…" : "Find"}
+                  </button>
+                </div>
+              </label>
+              {addrError !== null && (
+                <p className="coord-error" role="alert">
+                  {addrError}
+                </p>
+              )}
+              {addrResults.length > 0 && (
+                <div className="addr-results">
+                  <ul className="hits">
+                    {addrResults.map((place) => (
+                      <li key={`${place.lat},${place.lon},${place.display_name}`}>
+                        <button className="hit" onClick={() => goToAddress(place)}>
+                          {place.display_name}
+                          <span>{place.kind ?? "place"} — click to centre here</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {addrAttribution !== null && (
+                <p className="attribution">{addrAttribution}</p>
+              )}
+              <label>
                 Paste coordinates
                 <div className="coord-row">
                   <input
@@ -1183,48 +1405,77 @@ export default function App() {
                   {coordError}
                 </p>
               )}
-              <div className="grid2">
-                <label>
-                  Longitude
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={center[0]}
-                    onChange={(e) => setCenter([Number(e.target.value), center[1]])}
-                  />
-                </label>
-                <label>
-                  Latitude
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={center[1]}
-                    onChange={(e) => setCenter([center[0], Number(e.target.value)])}
-                  />
-                </label>
+              {/* The numbers stay one click away; the summary already reads
+                  them out, so the panel does not spend 80 px on two inputs. */}
+              <details className="exact">
+                <summary>
+                  Exact centre — {center[1].toFixed(5)}, {center[0].toFixed(5)}
+                </summary>
+                <div className="grid2">
+                  <label>
+                    Longitude (°)
+                    <input
+                      type="number"
+                      step="0.0001"
+                      value={center[0]}
+                      onChange={(e) => setCenter([Number(e.target.value), center[1]])}
+                    />
+                  </label>
+                  <label>
+                    Latitude (°)
+                    <input
+                      type="number"
+                      step="0.0001"
+                      value={center[1]}
+                      onChange={(e) => setCenter([center[0], Number(e.target.value)])}
+                    />
+                  </label>
+                </div>
+              </details>
+              {/* Four sizes worth one click, round in whatever unit is being
+                  read: a quarter mile for an imperial reader, 250 m for a
+                  metric one. The slider stays for everything in between. */}
+              <div className="presets" role="group" aria-label="Radius presets">
+                {radiusPresets(lengthUnit).map((metres) => (
+                  <button
+                    key={metres}
+                    className={Math.abs(radius - metres) < 1e-6 ? "chip on" : "chip"}
+                    aria-pressed={Math.abs(radius - metres) < 1e-6}
+                    onClick={() => setRadius(metres)}
+                  >
+                    {formatLength(metres, lengthUnit)}
+                  </button>
+                ))}
               </div>
               <label>
-                Radius
+                Radius <span className="label-value">{formatLength(radius, lengthUnit)}</span>
                 <div className="radius">
+                  {/* Exact metres, not a 100 m grid: a mile is 1,609.344 m, and
+                      a fixed step pulled the thumb to 1,600 and dropped the
+                      chip that had just set it. Dragging still lands on a
+                      tenth of a metre, which is all the readout shows. */}
                   <input
                     type="range"
                     min={100}
                     max={50000}
-                    step={100}
+                    step="any"
                     value={radius}
-                    onChange={(e) => setRadius(Number(e.target.value))}
+                    onKeyDown={nudgeRadius}
+                    onChange={(e) => setRadius(Math.round(Number(e.target.value) * 10) / 10)}
                   />
+                  {/* A mile is 1,609.344 m, so the field has to accept a
+                      fractional radius; it shows one decimal rather than four. */}
                   <input
                     type="number"
                     min={10}
-                    step={100}
-                    value={radius}
+                    step="any"
+                    value={Number(radius.toFixed(1))}
                     onChange={(e) => setRadius(Number(e.target.value))}
                   />
                 </div>
               </label>
               <p className="hint">
-                Click empty map to move the centre, or click a feature to read it.
+                Click the map to move the centre. Tab to the map and the arrow keys pan it.
               </p>
             </>
           ) : (
@@ -1248,6 +1499,116 @@ export default function App() {
                 </button>
               </div>
             </>
+          )}
+        </section>
+
+
+        {busy && (
+          <section className="progress">
+            <div className="progress-head">
+              <span>{busy}</span>
+              {isDesktop && busy !== null && busy !== "Removing…" && (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => void cancelOperation()}
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+            <div className={percent === null ? "bar indeterminate" : "bar"}>
+              <div className="fill" style={{ width: `${percent ?? 0}%` }} />
+            </div>
+            {progress && <span className="hint">{progressLabel(progress)}</span>}
+          </section>
+        )}
+        {result && (
+          <section className="result">
+            <h2>Last export</h2>
+            <p className="hint">
+              {result.features.toLocaleString()} features · {result.resources} resources ·{" "}
+              {result.validation_ok ? "re-imported and matched" : "validation failed"}
+            </p>
+            <p className="hint break">{result.output}</p>
+            <div className="row2">
+              <button className="ghost" onClick={() => void revealFile(result.output)}>
+                Show in folder
+              </button>
+              <button className="ghost" onClick={() => void openFile(result.output)}>
+                Open in Google Earth
+              </button>
+            </div>
+            <div className="row2">
+              <button
+                className="ghost"
+                onClick={() => void onCsv()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save CSV…
+              </button>
+              <button
+                className="ghost"
+                onClick={() => void onXlsx()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save workbook…
+              </button>
+              <button
+                className="ghost"
+                onClick={() => void onPdf()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save PDF report…
+              </button>
+              <button
+                className="ghost"
+                onClick={() => void onSummary()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save summary…
+              </button>
+            </div>
+          </section>
+        )}
+        {result && !result.validation_ok && (
+          <ul className="problems">
+            {result.mismatches.slice(0, 5).map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        )}
+        {result && result.warnings.length > 0 && (
+          <ul className="warnings">
+            {result.warnings.slice(0, 5).map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        )}
+
+        <section>
+          <h2>Find a place</h2>
+          <input
+            type="search"
+            placeholder="Name or description…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            disabled={selected === null}
+          />
+          {query.trim().length >= 2 && hits.length === 0 && (
+            <p className="hint">No matching features in this dataset.</p>
+          )}
+          {hits.length > 0 && (
+            <ul className="hits">
+              {hits.map((hit) => (
+                <li key={hit.id}>
+                  <button className="hit" onClick={() => goToHit(hit)}>
+                    <strong>{hit.name ?? "(no name)"}</strong>
+                    {hit.folder && <span>{hit.folder}</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
         </section>
 
@@ -1315,6 +1676,12 @@ export default function App() {
             it on the map. Browsing never writes anything.
           </p>
         </section>
+
+        {/* Configuration, not the job: one disclosure keeps the panel short
+            enough that the area controls and the export readout fit a
+            1366×768 window without scrolling past them. */}
+        <details className="setup">
+          <summary>Setup — base map, units, storage, first-run check</summary>
 
         <section>
           <h2>Base map</h2>
@@ -1406,6 +1773,33 @@ export default function App() {
           )}
         </section>
 
+        <section>
+          <div className="section-head">
+            <h2>Messages</h2>
+            {log.length > 0 && (
+              <button className="link" onClick={() => setLog([])}>
+                Clear
+              </button>
+            )}
+          </div>
+          <p className="hint">
+            The last things GeoPoint said, in case a toast faded before you read it.
+            Kept in memory for this session only.
+          </p>
+          {log.length === 0 ? (
+            <p className="hint">Nothing yet this session.</p>
+          ) : (
+            <ol className="loglist">
+              {log.map((entry, index) => (
+                <li key={`${entry.at}-${index}`}>
+                  <time>{entry.at}</time>
+                  <span>{entry.text}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+
         {isDesktop && (
           <section>
             <div className="section-head">
@@ -1467,54 +1861,42 @@ export default function App() {
           </section>
         )}
 
-        <section className="preview">
-          <h2>In this area</h2>
-          {!current ? (
-            <p className="hint">Import a KMZ to begin.</p>
-          ) : !areaReady ? (
-            <p className="hint">Add at least three corners to see a preview.</p>
-          ) : preview === null ? (
-            <p className="hint">Measuring…</p>
-          ) : (
-            <>
-              <p className="big">{preview.features.toLocaleString()}</p>
-              <p className="hint">features would be exported</p>
-              <dl>
-                <div>
-                  <dt>Land</dt>
-                  <dd>{formatArea(preview.totals.area_m2, areaUnit)}</dd>
-                </div>
-                <div>
-                  <dt>Road</dt>
-                  <dd>{formatLength(preview.totals.length_m, lengthUnit)}</dd>
-                </div>
-                <div>
-                  <dt>Polygons / lines / points</dt>
-                  <dd>
-                    {preview.totals.polygons} / {preview.totals.lines} /{" "}
-                    {preview.totals.points}
-                  </dd>
-                </div>
-              </dl>
-              {preview.sample.length > 0 && (
-                <p className="sample">{preview.sample.join(" · ")}</p>
-              )}
-              {preview.unnamed > 0 && (
-                <p className="hint">{preview.unnamed} selected features have no name.</p>
-              )}
-            </>
-          )}
-        </section>
 
-        <section>
+        </details>
+
+        <section className="export-bar" aria-label="Export this area">
+          <p className="export-readout">
+            <span className="big">{preview ? preview.features.toLocaleString() : "—"}</span>
+            <span className="export-caption">
+              {preview ? "features in this area" : noAreaReason}
+            </span>
+          </p>
+          {preview && (
+            <p className="export-figures">
+              {formatArea(preview.totals.area_m2, areaUnit)} land
+              <i>·</i>
+              {formatLength(preview.totals.length_m, lengthUnit)} road
+              <i>·</i>
+              {preview.totals.polygons} poly / {preview.totals.lines} line /{" "}
+              {preview.totals.points} pt
+            </p>
+          )}
+          {preview && preview.sample.length > 0 && (
+            <p className="sample export-sample">{preview.sample.join(" · ")}</p>
+          )}
+          {preview && preview.unnamed > 0 && (
+            <p className="hint">{preview.unnamed} selected features have no name.</p>
+          )}
           <label className="check">
             <input type="checkbox" checked={clip} onChange={(e) => setClip(e.target.checked)} />
             Cut geometry to the area
           </label>
-          <p className="hint">
-            Off: features that cross the edge arrive complete, so nothing is lost.
-            {mode === "draw" && clip && " The drawn area must be convex."}
-          </p>
+          {clip && (
+            <p className="hint">
+              Crossing features are cut to the edge.
+              {mode === "draw" ? " A drawn area must be convex." : ""}
+            </p>
+          )}
           <button
             className="primary"
             onClick={onExport}
@@ -1523,90 +1905,6 @@ export default function App() {
             Export area as KMZ…
           </button>
         </section>
-
-        {busy && (
-          <section className="progress">
-            <div className="progress-head">
-              <span>{busy}</span>
-              {isDesktop && busy !== null && busy !== "Removing…" && (
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => void cancelOperation()}
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
-            <div className={percent === null ? "bar indeterminate" : "bar"}>
-              <div className="fill" style={{ width: `${percent ?? 0}%` }} />
-            </div>
-            {progress && <span className="hint">{progressLabel(progress)}</span>}
-          </section>
-        )}
-        {status && <p className="status">{status}</p>}
-        {result && (
-          <section className="result">
-            <h2>Last export</h2>
-            <p className="hint">
-              {result.features.toLocaleString()} features · {result.resources} resources ·{" "}
-              {result.validation_ok ? "re-imported and matched" : "validation failed"}
-            </p>
-            <p className="hint break">{result.output}</p>
-            <div className="row2">
-              <button className="ghost" onClick={() => void revealFile(result.output)}>
-                Show in folder
-              </button>
-              <button className="ghost" onClick={() => void openFile(result.output)}>
-                Open in Google Earth
-              </button>
-            </div>
-            <div className="row2">
-              <button
-                className="ghost"
-                onClick={() => void onCsv()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save CSV…
-              </button>
-              <button
-                className="ghost"
-                onClick={() => void onXlsx()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save workbook…
-              </button>
-              <button
-                className="ghost"
-                onClick={() => void onPdf()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save PDF report…
-              </button>
-              <button
-                className="ghost"
-                onClick={() => void onSummary()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save summary…
-              </button>
-            </div>
-          </section>
-        )}
-        {result && !result.validation_ok && (
-          <ul className="problems">
-            {result.mismatches.slice(0, 5).map((m) => (
-              <li key={m}>{m}</li>
-            ))}
-          </ul>
-        )}
-        {result && result.warnings.length > 0 && (
-          <ul className="warnings">
-            {result.warnings.slice(0, 5).map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
-        )}
       </aside>
 
       <div className={busy ? "map locked" : "map"}>
@@ -1697,11 +1995,31 @@ export default function App() {
                 <table className="explorer-table">
                   <thead>
                     <tr>
-                      <th>Name</th>
-                      <th>Folder</th>
-                      <th>Type</th>
-                      <th className="num">Land</th>
-                      <th className="num">Length</th>
+                      <th aria-sort={ariaSort("name")}>
+                        <button className="sort" onClick={() => sortBy("name")}>
+                          Name{sortMark("name")}
+                        </button>
+                      </th>
+                      <th aria-sort={ariaSort("folder")}>
+                        <button className="sort" onClick={() => sortBy("folder")}>
+                          Folder{sortMark("folder")}
+                        </button>
+                      </th>
+                      <th aria-sort={ariaSort("type")}>
+                        <button className="sort" onClick={() => sortBy("type")}>
+                          Type{sortMark("type")}
+                        </button>
+                      </th>
+                      <th className="num" aria-sort={ariaSort("area")}>
+                        <button className="sort" onClick={() => sortBy("area")}>
+                          Land{sortMark("area")}
+                        </button>
+                      </th>
+                      <th className="num" aria-sort={ariaSort("length")}>
+                        <button className="sort" onClick={() => sortBy("length")}>
+                          Length{sortMark("length")}
+                        </button>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1826,7 +2144,7 @@ export default function App() {
                 <p className="prose">{detail.description}</p>
               </>
             )}
-            <div className="row2">
+            <div className="row3">
               <button className="ghost" onClick={() => zoomToFeature(detail)}>
                 Zoom to
               </button>
@@ -1836,6 +2154,13 @@ export default function App() {
                 disabled={!detail.centroid}
               >
                 Centre here
+              </button>
+              <button
+                className="ghost"
+                onClick={() => detail.centroid && void copyCoordinates(detail.centroid)}
+                disabled={!detail.centroid}
+              >
+                Copy
               </button>
             </div>
             {detail.raw_xml && (
@@ -1848,17 +2173,47 @@ export default function App() {
             )}
           </aside>
         )}
-        {viewInfo?.truncated && (
-          <p className="map-note">
-            Showing {viewInfo.returned.toLocaleString()} of{" "}
-            {viewInfo.matched.toLocaleString()} features in view — zoom in for the rest.
-          </p>
+        {status && (
+          <div className="toast" role="status" aria-live="polite">
+            <span>{status}</span>
+            <button
+              className="toast-close"
+              onClick={() => setStatus(null)}
+              aria-label="Dismiss message"
+            >
+              ×
+            </button>
+          </div>
         )}
-        {basemap === "offline" && !exploreOpen && (
-          <p className="map-note bottom">
-            Offline grid — no tiles are requested. Drawing, preview and export work normally.
-          </p>
-        )}
+        <div className="map-notes">
+          {!isDesktop && (
+            <p className="map-note quiet">
+              Demo mode — a fictional dataset. Import and export need the desktop app.
+            </p>
+          )}
+          {viewInfo?.truncated && (
+            <p className="map-note">
+              Showing {viewInfo.returned.toLocaleString()} of{" "}
+              {viewInfo.matched.toLocaleString()} features in view — zoom in for the rest.
+            </p>
+          )}
+          {basemap === "offline" && !exploreOpen && (
+            <p className="map-note quiet">Offline grid — no tiles are requested</p>
+          )}
+        </div>
+        {/* Written through refs by the map handlers, never by React state:
+            these change with pointer movement. Hidden from assistive tech
+            because the same centre is also in the Area fields. */}
+        <div className="map-hud" aria-hidden="true">
+          <span className="scale-line" ref={scaleLine} />
+          <span className="scale-label" ref={scaleLabel}>
+            —
+          </span>
+          <span className="hud-gap" />
+          <span className="hud-coords" ref={cursorCoords}>
+            —
+          </span>
+        </div>
       </div>
     </div>
   );

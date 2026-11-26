@@ -709,6 +709,66 @@ async fn feature_detail(app: AppHandle, feature_id: i64) -> Result<FeatureDetail
     .map_err(err)?
 }
 
+/// One place from an address search, as the window needs it.
+#[derive(Serialize)]
+struct AddressDto {
+    display_name: String,
+    lat: f64,
+    lon: f64,
+    kind: Option<String>,
+    /// `(west, south, east, north)`.
+    bbox: Option<[f64; 4]>,
+}
+
+#[derive(Serialize)]
+struct AddressSearchDto {
+    results: Vec<AddressDto>,
+    /// True when the answer came from the disk cache, not the network.
+    cached: bool,
+    attribution: String,
+}
+
+/// One deliberate address search: Nominatim, rate-limited and cached by the
+/// app layer. Never called while the user types — the policy forbids
+/// autocomplete — and the endpoint is the user's if `prefs.json` sets one.
+#[tauri::command]
+async fn search_address(
+    app: AppHandle,
+    query: String,
+    limit: Option<usize>,
+) -> Result<AddressSearchDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_root = app.state::<AppState>().data_root.clone();
+        let endpoint = prefs::load(&data_root).geocode_endpoint;
+        let options = geopoint_app::geocode::Options::with_endpoint(endpoint.as_deref());
+        let found = geopoint_app::geocode::search(
+            &data_root,
+            &options,
+            &geopoint_app::geocode::UreqTransport,
+            &query,
+            limit.unwrap_or(5),
+        )
+        .map_err(err)?;
+        Ok(AddressSearchDto {
+            results: found
+                .results
+                .into_iter()
+                .map(|r| AddressDto {
+                    display_name: r.display_name,
+                    lat: r.lat,
+                    lon: r.lon,
+                    kind: r.kind,
+                    bbox: r.bbox,
+                })
+                .collect(),
+            cached: found.cached,
+            attribution: geopoint_app::geocode::ATTRIBUTION.to_string(),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 fn session_get(state: State<'_, AppState>) -> Result<Session, String> {
     Ok(prefs::load(&state.data_root).session)
@@ -1183,6 +1243,7 @@ pub fn run() {
             export_area,
             map_shapes,
             search_features,
+            search_address,
             explorer_page,
             explorer_facets,
             delete_dataset,

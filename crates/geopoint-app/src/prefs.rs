@@ -90,6 +90,9 @@ pub struct Prefs {
     pub saved_areas: Vec<SavedArea>,
     /// Alternate library directory. `None` means the default app-data root.
     pub storage_root: Option<String>,
+    /// Nominatim-compatible address provider, for a self-hosted instance or a
+    /// proxy. `None` means the public OpenStreetMap service (ADR-024).
+    pub geocode_endpoint: Option<String>,
 }
 
 /// Enough areas to be useful, few enough that the file stays small.

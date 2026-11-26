@@ -132,6 +132,26 @@ export interface SearchHit {
   lat: number | null;
 }
 
+/** One place an address search found. */
+export interface AddressResult {
+  display_name: string;
+  lat: number;
+  lon: number;
+  /** Nominatim's `type`: `house`, `road`, `city`, … */
+  kind: string | null;
+  /** `(west, south, east, north)`, when the provider sent a box. */
+  bbox: [number, number, number, number] | null;
+}
+
+/** What one deliberate address search returned. */
+export interface AddressSearch {
+  results: AddressResult[];
+  /** True when the answer came from the disk cache, not the network. */
+  cached: boolean;
+  /** Shown with the results: the data is ODbL. */
+  attribution: string;
+}
+
 export interface MapView {
   collection: FeatureCollection;
   matched: number;
@@ -306,6 +326,20 @@ export async function searchFeatures(
 ): Promise<SearchHit[]> {
   if (!isDesktop) return demoSearch(query, limit);
   return invoke<SearchHit[]>("search_features", { datasetId, query, limit });
+}
+
+/**
+ * Look up an address or place name once.
+ *
+ * Deliberately not called while the user types: the public Nominatim policy
+ * forbids autocomplete, and the app enforces a second between requests.
+ */
+export async function searchAddress(
+  query: string,
+  limit = 5,
+): Promise<AddressSearch> {
+  guard();
+  return invoke<AddressSearch>("search_address", { query, limit });
 }
 
 export async function deleteDataset(
