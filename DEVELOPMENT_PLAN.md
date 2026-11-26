@@ -1390,3 +1390,37 @@ not. Debug builds are unaffected, which is why nothing showed this until a relea
 
 **Not verified:** the fix rests on the Tauri source and on the compiler, not on a run —
 the first launch of the v0.1.3 exe is the check.
+
+### 2026-11-26 (installer) — a setup.exe for someone else's computer
+
+The portable zip works only on a machine that already has the Windows package it
+draws its window with. `GeoPoint.exe` imports nothing but Windows system DLLs and
+the UCRT (checked against the v0.1.3 binary: no `vcruntime140.dll`, so no Visual C++
+Redistributable), but it still needs the **Microsoft Edge WebView2 runtime** — built
+into Windows 11, usually present on an updated Windows 10, absent on one that was
+never updated. There the window stays blank. `START-HERE.txt` asked the recipient to
+install it by hand, which is exactly the step that gets skipped.
+
+`tauri.conf.json` already carried `bundle.windows.webviewInstallMode:
+{ type: "embedBootstrapper" }`, but nothing ever ran a bundler — the workflow built
+the exe with a plain `cargo build` and zipped the folder, so no installer existed.
+
+* `.github/workflows/windows-build.yml` now runs `npx tauri build --bundles nsis
+  --features custom-protocol`, which compiles tsc + vite through
+  `beforeBuildCommand`, embeds the front end, and produces
+  `bundle/nsis/GeoPoint_<version>_x64-setup.exe`. The `embedBootstrapper` mode makes
+  that installer carry Microsoft's ~1.8 MB WebView2 bootstrapper and run it only
+  when the runtime is missing. `installMode: currentUser` keeps it admin-free.
+* Both artifacts upload to the same release: the installer as
+  `GeoPoint-windows-x64-setup.exe` (fixed name, stable link) next to the portable
+  zip. The portable folder is now copied out of the same `tauri build` output, so
+  the two packages are the same binary instead of two separate compiles.
+* The workflow gained a `workflow_dispatch` input `tag`: it checks out that tag,
+  repeats the version check against it, and attaches to that release by
+  `tag_name`. That is how v0.1.3 got an installer without moving a published tag
+  or inventing a 0.1.4 for a packaging-only change. A tag push still builds and
+  releases itself.
+
+**Not verified:** neither the installer nor the rebuilt exe has been run. `makensis`
+and the WebView2 bootstrapper are downloaded by the Tauri bundler at build time, so
+the first CI run of this is also the first proof the bundling path works here.

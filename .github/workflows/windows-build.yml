@@ -1,11 +1,22 @@
 name: Windows build
 
-# A tag is the release act: build the exe on a real Windows toolchain and attach
-# the portable zip to the release for that tag. Nothing runs on a branch push,
-# so ordinary work cannot publish anything.
+# A tag is the release act: build the app on a real Windows toolchain and attach
+# both the portable folder and the NSIS installer to the release for that tag.
+# Nothing runs on a branch push, so ordinary work cannot publish anything.
+#
+# `workflow_dispatch` exists so an installer can be added to a release that is
+# already published (v0.1.3 was): it builds the source at `tag` and uploads next
+# to whatever is already there. The tag itself is never moved, so a published
+# release keeps pointing at the commit it was built from.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to rebuild and attach to (e.g. v0.1.3)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -15,16 +26,19 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A dispatch builds the tag it is asked for; a tag push builds itself.
+          ref: ${{ inputs.tag || github.ref_name }}
 
       # A release must not claim a version the exe does not carry.
       - name: Check the tag matches the app version
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            throw "Tag ${{ github.ref_name }} does not match the app version $version — bump the version before tagging."
+          if ("v$version" -ne "${{ inputs.tag || github.ref_name }}") {
+            throw "Tag ${{ inputs.tag || github.ref_name }} does not match the app version $version — bump the version before tagging."
           }
-          Write-Host "Tag ${{ github.ref_name }} matches app version $version"
+          Write-Host "Tag ${{ inputs.tag || github.ref_name }} matches app version $version"
 
       - uses: actions/setup-node@v4
         with:
@@ -36,19 +50,21 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # The front end is embedded into the exe at compile time, so it has to be
-      # built before cargo runs. A plain `cargo build` (not `tauri build`) keeps
-      # this a portable folder rather than an installer. `--features
-      # custom-protocol` is what makes the embedding happen at all: without it
-      # Tauri compiles in the dev URL and the window opens on a refused
-      # localhost:1420 connection, which is what v0.1.2 did.
-      - name: Build the front end
-        run: npm run build
+      # `tauri build` is the bundler, so it is what produces setup.exe. It runs
+      # `beforeBuildCommand` (`npm run build`, which is tsc + vite) itself, so the
+      # front end is embedded into the exe at compile time. `--features
+      # custom-protocol` is passed explicitly because that feature is what makes
+      # the embedding happen at all: without it Tauri compiles in the dev URL and
+      # the window opens on a refused localhost:1420, which is what v0.1.2 did.
+      # `--bundles nsis` overrides the config's `[msi, nsis]` so only NSIS runs —
+      # MSI would drag in the WiX toolset for no benefit here.
+      # `webviewInstallMode: embedBootstrapper` in tauri.conf.json is what makes
+      # the installer carry the WebView2 bootstrapper, so a machine without the
+      # runtime gets it installed instead of a blank window.
+      - name: Build the app and the NSIS installer
+        run: npx tauri build --bundles nsis --features custom-protocol
 
-      - name: Build the app
-        run: cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
-
-      - name: Assemble the portable folder
+      - name: Assemble the portable folder and name the installer
         shell: pwsh
         run: |
           $out = "artifacts/GeoPoint-windows-x64"
@@ -62,23 +78,45 @@ jobs:
           Copy-Item "packaging/START-HERE.txt" $out
           Get-ChildItem $out | Format-Table Name, Length
           Compress-Archive -Path $out -DestinationPath "artifacts/GeoPoint-windows-x64.zip" -Force
-          Get-FileHash "artifacts/GeoPoint-windows-x64.zip" -Algorithm SHA256 | Format-List
 
-      - name: Attach the zip to the release
+          # The bundler writes GeoPoint_<version>_x64-setup.exe; a fixed asset name
+          # keeps the download link stable across versions.
+          $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Recurse -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "tauri build did not produce an NSIS installer under bundle/nsis." }
+          Copy-Item $setup.FullName "artifacts/GeoPoint-windows-x64-setup.exe"
+          Get-ChildItem "artifacts" -Recurse -File | Format-Table Name, Length
+          Get-FileHash "artifacts/GeoPoint-windows-x64.zip", "artifacts/GeoPoint-windows-x64-setup.exe" -Algorithm SHA256 | Format-List
+
+      - name: Attach the zip and the installer to the release
         uses: softprops/action-gh-release@v2
         with:
-          name: GeoPoint ${{ github.ref_name }} — Windows-native build
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: GeoPoint ${{ inputs.tag || github.ref_name }} — Windows build
           prerelease: true
           fail_on_unmatched_files: true
-          files: artifacts/GeoPoint-windows-x64.zip
+          files: |
+            artifacts/GeoPoint-windows-x64.zip
+            artifacts/GeoPoint-windows-x64-setup.exe
           body: |
             Built by GitHub Actions on a `windows-latest` runner with the stable
-            MSVC toolchain, from tag `${{ github.ref_name }}`. Unlike v0.1.0 this
-            exe was not cross-compiled from Linux.
+            MSVC toolchain, from tag `${{ inputs.tag || github.ref_name }}`.
 
-            **What's inside:** `GeoPoint.exe`, `WebView2Loader.dll` when the runner
-            provides it, and `START-HERE.txt`. Unzip the folder and run the exe —
-            no installer, no admin rights.
+            **Two downloads, same app — pick one:**
+
+            * **`GeoPoint-windows-x64-setup.exe`** — the installer. Double-click,
+              click through, done. It installs for the current user (no admin
+              rights) into `%LOCALAPPDATA%\GeoPoint`, makes Start-menu and desktop
+              shortcuts, and registers in "Apps & features". It also **installs the
+              Microsoft Edge WebView2 runtime if the machine doesn't have it**,
+              which is the only thing the app needs beyond Windows itself. This is
+              the file to send to another computer.
+            * **`GeoPoint-windows-x64.zip`** — the portable folder: `GeoPoint.exe`,
+              `WebView2Loader.dll` and `START-HERE.txt`. Unzip anywhere and run the
+              exe, nothing to install — but the machine must already have WebView2
+              (Windows 11 does; a fully updated Windows 10 does).
+
+            Neither file is code-signed, so SmartScreen warns on first run of
+            either one: **More info → Run anyway**.
 
             **What it does:** imports a KMZ or KML from disk, shows it on a map,
             lets you pick an area (radius or traced outline), previews the feature
@@ -103,7 +141,6 @@ jobs:
             build enables the feature, and a release build now refuses to
             compile without it.
 
-            **Still unverified:** the fixed build has not been launched yet,
-            so a first-run problem is possible. There is no installer and no code
-            signing (SmartScreen will warn — More info → Run anyway), and real
-            100–500 MB KMZ files have not been timed on Windows.
+            **Still unverified:** neither artifact has been launched yet, so a
+            first-run problem is possible. There is no code signing (SmartScreen
+            warns), and real 100–500 MB KMZ files have not been timed on Windows.
