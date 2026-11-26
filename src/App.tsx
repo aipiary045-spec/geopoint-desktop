@@ -25,6 +25,7 @@ import {
   diagnostics,
   exportArea,
   exportAreaCsv,
+  exportAreaPdf,
   exportAreaSummary,
   exportAreaXlsx,
   explorerFacets,
@@ -738,6 +739,24 @@ export default function App() {
       if (out) {
         setStatus(
           `Wrote a summary of ${out.features.toLocaleString()} features to ${out.output}`,
+        );
+      }
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onPdf = async () => {
+    if (selected === null) return;
+    setBusy("Writing the PDF report…");
+    setStatus(null);
+    try {
+      const out = await exportAreaPdf(selected, area);
+      if (out) {
+        setStatus(
+          `Wrote a ${out.pages}-page report of ${out.features.toLocaleString()} features to ${out.output}`,
         );
       }
     } catch (e) {
@@ -1493,6 +1512,13 @@ export default function App() {
                 disabled={busy !== null || !areaReady}
               >
                 Save workbook…
+              </button>
+              <button
+                className="ghost"
+                onClick={() => void onPdf()}
+                disabled={busy !== null || !areaReady}
+              >
+                Save PDF report…
               </button>
               <button
                 className="ghost"

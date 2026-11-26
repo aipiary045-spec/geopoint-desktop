@@ -61,6 +61,13 @@ export interface Totals {
   points: number;
 }
 
+/** What the report holds, for the status line after writing it. */
+export interface PdfResult {
+  output: string;
+  pages: number;
+  features: number;
+}
+
 /** What the workbook holds, for the status line after writing it. */
 export interface XlsxResult {
   output: string;
@@ -471,6 +478,23 @@ export async function exportAreaXlsx(
   });
   if (typeof path !== "string") return null;
   return invoke<XlsxResult>("export_area_xlsx", {
+    datasetId,
+    area,
+    output: path,
+  });
+}
+
+export async function exportAreaPdf(
+  datasetId: number,
+  area: AreaSpec,
+): Promise<PdfResult | null> {
+  guard();
+  const path = await save({
+    defaultPath: "geopoint-area-report.pdf",
+    filters: [{ name: "PDF report", extensions: ["pdf"] }],
+  });
+  if (typeof path !== "string") return null;
+  return invoke<PdfResult>("export_area_pdf", {
     datasetId,
     area,
     output: path,

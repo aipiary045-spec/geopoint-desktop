@@ -20,6 +20,7 @@
 pub mod area;
 pub mod clock;
 pub mod crash;
+pub mod pdf;
 pub mod prefs;
 pub mod report;
 pub mod selection;

@@ -308,6 +308,13 @@ struct XlsxDto {
     sheets: Vec<&'static str>,
 }
 
+#[derive(Serialize)]
+struct PdfDto {
+    output: String,
+    pages: usize,
+    features: usize,
+}
+
 /// Import off the main thread, reporting progress and honouring cancel.
 #[tauri::command]
 async fn import_kmz(app: AppHandle, path: String) -> Result<ImportDto, String> {
@@ -1011,6 +1018,29 @@ async fn export_area_xlsx(
     .map_err(err)?
 }
 
+#[tauri::command]
+async fn export_area_pdf(
+    app: AppHandle,
+    dataset_id: i64,
+    area: AreaDto,
+    output: String,
+) -> Result<PdfDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let report = lib
+            .export_area_pdf(dataset_id, &area.to_area(), Path::new(&output))
+            .map_err(err)?;
+        Ok(PdfDto {
+            output: report.output.display().to_string(),
+            pages: report.pages,
+            features: report.features,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -1125,7 +1155,8 @@ pub fn run() {
             save_diagnostics,
             export_area_csv,
             export_area_summary,
-            export_area_xlsx
+            export_area_xlsx,
+            export_area_pdf
         ]);
 
     let app = match builder.build(context) {

@@ -20,7 +20,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV and HTML writers consume, exposed to the window for Phase 6's Export Center. Not virtualised: 100k-row scrolling is still unmeasured |
-| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, and a six-sheet XLSX workbook written from `ExportSelection`, read back by a spreadsheet reader in tests, and measured at 100k features (1.18 s, 304 MB peak allocation, 328 MB process peak). The `printpdf` spike proved a ruled table, manual page breaks and an embedded RGB image; the report itself, and cancellable export jobs, are not started. No file has been opened in Excel or a PDF reader |
+| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection` (measured at 100k features: 1.18 s, 304 MB peak allocation, 328 MB process peak), and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Cancellable export jobs are not started, and no file has been opened in Excel or a PDF reader |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
 ---
@@ -1744,3 +1744,65 @@ settles:** manual table geometry and page arithmetic are workable and testable,
 and images embed without an image codec. **What it leaves open:** the report's
 column widths and word wrapping, a map snapshot (the spike's image is generated,
 not rendered), and where the PDF button lives in the window.
+
+### 2026-11-26 (PDF report) — the selection as a document
+
+The spike answered its three questions, so the report is now real:
+`crates/geopoint-app/src/pdf.rs` writes the selection with `printpdf`, which
+moves from a dev-dependency to a shipped one. Every page is built from the same
+`ExportSelection` the KMZ, CSV, workbook and summary use.
+
+* **What is on the page.** A masthead (title, dataset, UTC timestamp, rule), then
+  `Selection` — dataset, feature count, the area itself, export mode, features
+  left out for having no location, features with no name, and when it was
+  written — then `Measurements` — polygon area with holes subtracted, line
+  length, and polygon/line/point counts, each in SI — then the feature table.
+* **The table wraps and breaks.** Names wrap at 44 characters on word boundaries
+  (a longer word is cut, not allowed into the next column) and stop at three
+  lines with an ellipsis. Row heights follow the number of lines, numbers are
+  right-aligned and thousands-grouped, and the header band repeats on every page.
+  Page breaks are the module's own arithmetic against a 26 mm bottom limit, so a
+  page never ends in the middle of a wrapped row. Every page carries
+  `Page n of m`.
+* **The notes are the fidelity report.** After the table: coordinates are feature
+  centres and the KMZ holds the geometry; area and length are local
+  approximations, not geodetic; units are m² and m and the window can show
+  hectares, acres, square miles, feet or miles; how many features have no
+  location; which elements were preserved but not modelled; and that this report
+  is a summary while the workbook has per-feature and per-attribute rows and the
+  KMZ is the data. The notes move to a page of their own when they do not fit.
+* **No map snapshot.** Rendering the current view needs the window; a report
+  written from the index must be reproducible without one. The document says so
+  in "Geometry" rather than showing an empty frame.
+* **A printpdf detail worth knowing.** It writes plain text as a literal
+  `(...)` string but switches the whole string to hex `<...>` when it contains a
+  parenthesis, a superscript or a middle dot. The file is correct either way; the
+  tests decode both forms, which is what makes assertions about "m²" and
+  "feature(s)" possible at all.
+* **In the window.** A `Save PDF report…` button beside CSV, workbook and summary,
+  backed by the `export_area_pdf` command; the status line reports pages and
+  features.
+
+**Tests.** `crates/geopoint-app/tests/pdf_report.rs` (4) imports a fixture of 60
+features with long names, one attribute each, an out-of-area parcel and a note,
+then reads the PDF back with `lopdf`: at least three pages; every one of the 60
+names present exactly once; the first feature on page 1 and the last feature not
+on page 1; a wrapped fragment present on separate lines; the selection's area
+text and "Whole features"; all six notes; `Page n of m` on every page; an empty
+selection producing one page that says "No features in this selection." and still
+carries the notes; the area entry point producing the same report; and the
+printed totals matching the object. Five unit tests in `pdf.rs` pin wrapping
+(spaces, over-long words, the three-line cap, empty text) and thousands grouping.
+
+**Checks:** `cargo test --workspace` **247 passed** (4 report tests and 5 unit
+tests new); `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean; `npx vitest run`
+**41 passed**; `npm run build` (tsc + vite) clean.
+
+**Not verified:** no PDF reader has opened the file — every check is structural
+and textual through `lopdf`, so the visual spacing, the hand-chosen column widths
+and the character-based wrap are unconfirmed by eye. No window has opened, so the
+button is unrendered. No real KMZ. The report still has no map snapshot, and
+`printpdf` now ships in the app, so its effect on installer size and start-up time
+is unmeasured. **Phase 6 remains open** on cancellable export jobs and on opening
+each format in its real application.
