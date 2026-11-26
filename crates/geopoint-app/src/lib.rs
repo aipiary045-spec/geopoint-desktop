@@ -39,7 +39,8 @@ use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::measure::Totals;
 use geopoint_core::search::{select_circle, select_polygon, Circle, Point};
 use geopoint_core::store::{
-    DatasetId, FeatureDetail, FeatureId, MapPoint, MapShapes, SearchHit, Store, StoreError,
+    DatasetId, ExplorerFacets, ExplorerFilter, ExplorerPage, FeatureDetail, FeatureId, MapPoint,
+    MapShapes, SearchHit, Store, StoreError,
 };
 use geopoint_core::validate::{
     validate_clipped_export, validate_dataset_export, DatasetValidationError,
@@ -448,6 +449,16 @@ impl Library {
         limit: usize,
     ) -> Result<Vec<SearchHit>, LibraryError> {
         Ok(self.store.search_features(dataset_id, query, limit)?)
+    }
+
+    /// One page of the explorer table: filtered, sorted and counted in SQL.
+    pub fn explorer_page(&self, filter: &ExplorerFilter) -> Result<ExplorerPage, LibraryError> {
+        Ok(self.store.explorer_page(filter)?)
+    }
+
+    /// The geometry types and folder paths this dataset actually has.
+    pub fn explorer_facets(&self, dataset_id: DatasetId) -> Result<ExplorerFacets, LibraryError> {
+        Ok(self.store.explorer_facets(dataset_id)?)
     }
 
     /// Everything the inspector shows about one placemark.

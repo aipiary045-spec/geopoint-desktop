@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection};
 use thiserror::Error;
 
 use crate::tree::{Feature, Index};
@@ -76,6 +77,96 @@ pub struct SearchHit {
     pub folder: Option<String>,
     pub lon: Option<f64>,
     pub lat: Option<f64>,
+}
+
+/// Which column the explorer table is ordered by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExplorerSort {
+    #[default]
+    Id,
+    Name,
+    Folder,
+    Type,
+    Area,
+    Length,
+}
+
+impl ExplorerSort {
+    /// The column a sort reads, as SQL. Chosen from a fixed match, never from
+    /// caller text, so an ordering can never be injected.
+    fn column(self) -> &'static str {
+        match self {
+            ExplorerSort::Id => "f.id",
+            ExplorerSort::Name => "f.name COLLATE NOCASE",
+            ExplorerSort::Folder => "fo.path COLLATE NOCASE",
+            ExplorerSort::Type => "f.geom_type COLLATE NOCASE",
+            ExplorerSort::Area => "f.area_m2",
+            ExplorerSort::Length => "f.length_m",
+        }
+    }
+}
+
+/// What the explorer table should show.
+///
+/// Every field but the dataset is optional, and every value becomes a bound
+/// parameter, so no caller text is ever concatenated into SQL.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplorerFilter {
+    pub dataset_id: DatasetId,
+    /// Words that must all appear in the name, description or folder path.
+    pub text: Option<String>,
+    /// Exact geometry type, e.g. `Polygon`.
+    pub geom_type: Option<String>,
+    /// Folder path; its whole subtree matches, so `Yard` finds `Yard / Tools`.
+    pub folder: Option<String>,
+    pub sort: ExplorerSort,
+    pub descending: bool,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+impl ExplorerFilter {
+    pub fn new(dataset_id: DatasetId) -> Self {
+        Self {
+            dataset_id,
+            text: None,
+            geom_type: None,
+            folder: None,
+            sort: ExplorerSort::Name,
+            descending: false,
+            limit: 50,
+            offset: 0,
+        }
+    }
+}
+
+/// One row of the explorer table: enough to show, and to open the inspector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplorerRow {
+    pub id: FeatureId,
+    pub name: Option<String>,
+    pub folder: Option<String>,
+    pub geom_type: Option<String>,
+    pub area_m2: f64,
+    pub length_m: f64,
+}
+
+/// One page, plus how many rows match in total so the UI can page honestly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplorerPage {
+    pub total: usize,
+    pub offset: usize,
+    pub rows: Vec<ExplorerRow>,
+}
+
+/// What the filter controls can offer: only values this dataset actually has.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExplorerFacets {
+    pub total: usize,
+    /// Geometry type and how many features carry it, most common first.
+    pub types: Vec<(String, i64)>,
+    /// Every folder path, in tree order.
+    pub folders: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -853,6 +944,81 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// One page of the explorer table, filtered, sorted and counted in SQL.
+    ///
+    /// The rows and the total share one WHERE clause, so "12 of 4,180" can
+    /// never describe a different selection than the rows beneath it.
+    pub fn explorer_page(&self, filter: &ExplorerFilter) -> Result<ExplorerPage, StoreError> {
+        let (where_sql, values) = explorer_where(filter);
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM feature f LEFT JOIN folder fo ON fo.id = f.folder_id
+             WHERE {where_sql}"
+        );
+        let total: i64 = self
+            .conn
+            .query_row(&count_sql, params_from_iter(values.iter()), |r| r.get(0))?;
+
+        let dir = if filter.descending { "DESC" } else { "ASC" };
+        let limit_at = values.len() + 1;
+        let offset_at = values.len() + 2;
+        let sql = format!(
+            "SELECT f.id, f.name, fo.path, f.geom_type, f.area_m2, f.length_m
+             FROM feature f LEFT JOIN folder fo ON fo.id = f.folder_id
+             WHERE {where_sql}
+             ORDER BY {} {dir}, f.id
+             LIMIT ?{limit_at} OFFSET ?{offset_at}",
+            filter.sort.column()
+        );
+        let mut bound: Vec<Value> = values;
+        bound.push(Value::Integer(filter.limit.min(MAX_PAGE) as i64));
+        bound.push(Value::Integer(filter.offset as i64));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(bound.iter()), |r| {
+            Ok(ExplorerRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                folder: r.get(2)?,
+                geom_type: r.get(3)?,
+                area_m2: r.get(4)?,
+                length_m: r.get(5)?,
+            })
+        })?;
+        let rows = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(ExplorerPage {
+            total: total as usize,
+            offset: filter.offset,
+            rows,
+        })
+    }
+
+    /// The filter values this dataset can offer, and its feature count.
+    pub fn explorer_facets(&self, dataset_id: DatasetId) -> Result<ExplorerFacets, StoreError> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM feature WHERE dataset_id = ?1",
+            params![dataset_id],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT geom_type, COUNT(*) FROM feature
+             WHERE dataset_id = ?1 AND geom_type IS NOT NULL
+             GROUP BY geom_type ORDER BY COUNT(*) DESC, geom_type",
+        )?;
+        let types = stmt
+            .query_map(params![dataset_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<(String, i64)>, _>>()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM folder WHERE dataset_id = ?1 ORDER BY path")?;
+        let folders = stmt
+            .query_map(params![dataset_id], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(ExplorerFacets {
+            total: total as usize,
+            types,
+            folders,
+        })
+    }
+
     /// Feature geometry for the map, simplified and bounded.
     ///
     /// Only features whose bbox meets the viewport are considered, at most
@@ -1486,6 +1652,63 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, S
         }
     }
     Ok(false)
+}
+
+/// Largest page the explorer will return, whatever the caller asks for.
+const MAX_PAGE: usize = 500;
+
+/// The WHERE clause for an explorer filter, with its bound values.
+///
+/// Clause shapes are fixed strings; caller values only ever arrive as `?N`
+/// parameters. `f.dataset_id` is always `?1`, so the numbering is stable.
+fn explorer_where(filter: &ExplorerFilter) -> (String, Vec<Value>) {
+    let mut clauses = vec!["f.dataset_id = ?1".to_string()];
+    let mut values = vec![Value::Integer(filter.dataset_id)];
+
+    if let Some(text) = filter.text.as_deref() {
+        // One clause per word, all of which must match somewhere: typing two
+        // words narrows the result, it does not widen it. LIKE is ASCII
+        // case-insensitive, which is what the names in a KMZ need.
+        for word in text.split_whitespace().take(8) {
+            let pattern = format!("%{}%", escape_like(word));
+            let at = values.len() + 1;
+            clauses.push(format!(
+                "(f.name LIKE ?{at} ESCAPE '\\' OR f.description LIKE ?{at} ESCAPE '\\'
+                  OR fo.path LIKE ?{at} ESCAPE '\\')"
+            ));
+            values.push(Value::Text(pattern));
+        }
+    }
+    if let Some(kind) = filter.geom_type.as_deref().filter(|k| !k.is_empty()) {
+        let at = values.len() + 1;
+        clauses.push(format!("f.geom_type = ?{at}"));
+        values.push(Value::Text(kind.to_string()));
+    }
+    if let Some(folder) = filter.folder.as_deref().filter(|f| !f.is_empty()) {
+        // The folder itself and every folder below it, so choosing `Yard`
+        // does not hide the features in `Yard / Tools`.
+        let at = values.len() + 1;
+        let below = values.len() + 2;
+        clauses.push(format!(
+            "(fo.path = ?{at} OR fo.path LIKE ?{below} ESCAPE '\\')"
+        ));
+        values.push(Value::Text(folder.to_string()));
+        values.push(Value::Text(format!("{} / %", escape_like(folder))));
+    }
+    (clauses.join(" AND "), values)
+}
+
+/// Escape a value for `LIKE ... ESCAPE '\'`, so a name containing `%` or `_`
+/// matches literally instead of acting as a wildcard.
+fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Turn user input into an FTS5 MATCH expression, or `None` if nothing is left.

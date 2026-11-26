@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   demoDatasets,
+  demoExplorerFacets,
+  demoExplorerPage,
   demoFeatureDetail,
   demoMapShapes,
   demoPreview,
@@ -131,6 +133,45 @@ export interface FeatureDetail {
   attributes: [string, string][];
   raw_xml: string | null;
   raw_xml_truncated: boolean;
+}
+
+/** Which column the explorer table is ordered by. */
+export type ExplorerSort = "id" | "name" | "folder" | "type" | "area" | "length";
+
+/** One page request: what to show, in what order, and where to start. */
+export interface ExplorerQuery {
+  datasetId: number;
+  text: string | null;
+  geomType: string | null;
+  folder: string | null;
+  sort: ExplorerSort;
+  descending: boolean;
+  limit: number;
+  offset: number;
+}
+
+/** One row of the explorer table. */
+export interface ExplorerRow {
+  id: number;
+  name: string | null;
+  folder: string | null;
+  geom_type: string | null;
+  area_m2: number;
+  length_m: number;
+}
+
+/** One page, with the total so the UI can page honestly. */
+export interface ExplorerPage {
+  total: number;
+  offset: number;
+  rows: ExplorerRow[];
+}
+
+/** The filter values a dataset can offer, and how many features it holds. */
+export interface ExplorerFacets {
+  total: number;
+  types: [string, number][];
+  folders: string[];
 }
 
 /** A saved area, in the shape the preferences file keeps. */
@@ -390,6 +431,16 @@ export async function exportAreaSummary(
     area,
     output: path,
   });
+}
+
+export async function explorerPage(query: ExplorerQuery): Promise<ExplorerPage> {
+  if (!isDesktop) return demoExplorerPage(query);
+  return invoke<ExplorerPage>("explorer_page", { query });
+}
+
+export async function explorerFacets(datasetId: number): Promise<ExplorerFacets> {
+  if (!isDesktop) return demoExplorerFacets(datasetId);
+  return invoke<ExplorerFacets>("explorer_facets", { datasetId });
 }
 
 /** Show a written file in Explorer, selected. */

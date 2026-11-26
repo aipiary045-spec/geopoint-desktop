@@ -1,7 +1,7 @@
 # GeoPoint — Development Plan
 
 **Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
-partial; Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
+partial; Phase 5 partial (the explorer reads filtered pages of the index); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
 browser demo mode now exercises the map, area preview and search from a small fictional dataset.
 Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
@@ -19,7 +19,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 3 | Map, dataset layers, feature inspection | **Partial** — MapLibre basemap with an offline grid mode, `map_shapes` viewport query with zoom LOD and a truncation count, radius/drawn area selection, search fly-to, a click-through feature inspector and a browser demo dataset. No density grid or tile proxy. |
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
-| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is implemented, cached per feature and surfaced in the area preview, the export summary and the feature inspector; the explorer and filtering are not started |
+| 5 | Data Explorer, filtering, measurements | **Partial** — area/length measurement is cached per feature and surfaced in the preview, summary and inspector; the explorer pages through the index with text, type and folder filters, six orders and row→map. Unit switching and the export-ready result object are not started |
 | 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — the area's features as a quoted CSV table, plus a one-page HTML summary; XLSX and PDF not started |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
@@ -1424,6 +1424,45 @@ the exe with a plain `cargo build` and zipped the folder, so no installer existe
 **Not verified:** neither the installer nor the rebuilt exe has been run. `makensis`
 and the WebView2 bootstrapper are downloaded by the Tauri bundler at build time, so
 the first CI run of this is also the first proof the bundling path works here.
+### 2026-11-26 (data explorer) — the index can be browsed, filtered and sorted
+
+Phase 5's first half is the table the rest of the phase builds on: a bottom drawer
+over the map, fed by one SQL page at a time.
+
+* **One statement per page.** `Store::explorer_page` builds its WHERE clause from
+  fixed fragments and bound values only; text, geometry type and folder arrive as
+  `?N` parameters, so nothing typed into a filter becomes SQL. The total and the
+  rows share that clause, so "1–22 of 22" cannot describe a different selection
+  than the rows beneath it. `LIMIT` has a 500-row ceiling whatever is asked for,
+  and `f.id` breaks ties so paging can neither repeat nor skip a row.
+* **Text is literal and narrows.** Every word must appear in the name,
+  description or folder path. `%`, `_` and `\` are escaped with `ESCAPE '\'`, so
+  a placemark called `100% cover` is found by `%` instead of `%` matching every
+  feature in the dataset.
+* **Folders mean subtrees.** Choosing `Yard` also finds `Yard / Tools`, because
+  the filter matches the path itself or `path / %`.
+* **Six orders** — document, name, folder, type, area, length — each ascending
+  or descending, all read from measurements cached at import.
+* **Filters are discovered, not guessed.** `explorer_facets` returns every
+  geometry type with its count and every folder path the dataset actually has,
+  so no dropdown can offer a value that returns nothing.
+* **A row is a place.** Click or Enter opens the same `feature_detail` the map
+  click uses, then flies the map to the feature.
+* The browser demo answers the same request from its sample dataset, so the
+  drawer can be tried without Windows; the demo's land and length figures now
+  come from the same two helpers as its inspector, so the two cannot disagree.
+
+**Checks:** `cargo test --workspace` **224 passed** (10 new, all in
+`crates/geopoint-core/tests/explorer.rs`: total versus page size including past
+the end, text across name/description/folder, `%` and `_` as literals, geometry
+type, folder subtree, every order with a descending case, row contents including
+area against a known 1° triangle, filters combined across two datasets, facets,
+and the page ceiling); `cargo fmt --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` clean; `npm run build`
+(tsc + vite) clean. **Not verified:** the drawer has only been rendered in the
+browser demo — no Tauri window exists here — and no real KMZ has been paged
+through, so 100k-row scrolling and query timing are still unmeasured.
+
 ### 2026-11-26 (area preservation) — paths travel with the chunk
 
 The app's purpose is handing another company one chunk of a field, so the failure

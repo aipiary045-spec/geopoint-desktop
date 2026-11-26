@@ -5,6 +5,9 @@ import {
   AreaSpec,
   Dataset,
   Diagnostics,
+  ExplorerFacets,
+  ExplorerPage,
+  ExplorerSort,
   ExportResult,
   FeatureCollection,
   FeatureDetail,
@@ -23,6 +26,8 @@ import {
   exportArea,
   exportAreaCsv,
   exportAreaSummary,
+  explorerFacets,
+  explorerPage as loadExplorerPage,
   featureDetail,
   formatArea,
   formatBytes,
@@ -49,6 +54,9 @@ import {
 
 type Mode = "circle" | "draw";
 type Basemap = "street" | "offline";
+
+/** Rows per explorer page: enough to browse, small enough to send in one go. */
+const EXPLORE_PAGE = 100;
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
 
@@ -185,6 +193,15 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [diag, setDiag] = useState<Diagnostics | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [exploreOpen, setExploreOpen] = useState(false);
+  const [exploreText, setExploreText] = useState("");
+  const [exploreType, setExploreType] = useState("");
+  const [exploreFolder, setExploreFolder] = useState("");
+  const [exploreSort, setExploreSort] = useState<ExplorerSort>("name");
+  const [exploreDesc, setExploreDesc] = useState(false);
+  const [exploreOffset, setExploreOffset] = useState(0);
+  const [explorePage, setExplorePage] = useState<ExplorerPage | null>(null);
+  const [facets, setFacets] = useState<ExplorerFacets | null>(null);
   // The map is created after the session loads, so the saved zoom waits here.
   const restoredZoom = useRef<number | null>(null);
 
@@ -749,6 +766,78 @@ export default function App() {
     }
   };
 
+  /** Open a feature from the explorer: same inspector, plus a fly-to. */
+  const openFromExplorer = async (id: number) => {
+    try {
+      const d = await featureDetail(id);
+      setDetail(d);
+      zoomToFeature(d);
+    } catch (e) {
+      setStatus(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // A new dataset has different folders and types, so the filters that named
+  // the old ones cannot stay applied.
+  useEffect(() => {
+    setExploreOffset(0);
+    setExploreType("");
+    setExploreFolder("");
+  }, [selected]);
+
+  // The explorer reads one page at a time from the index, so browsing a 100k
+  // dataset costs the same as a small one. Typing waits, as name search does.
+  useEffect(() => {
+    if (!exploreOpen || selected === null) {
+      setExplorePage(null);
+      return;
+    }
+    const id = selected;
+    const timer = window.setTimeout(async () => {
+      try {
+        setExplorePage(
+          await loadExplorerPage({
+            datasetId: id,
+            text: exploreText.trim() || null,
+            geomType: exploreType || null,
+            folder: exploreFolder || null,
+            sort: exploreSort,
+            descending: exploreDesc,
+            limit: EXPLORE_PAGE,
+            offset: exploreOffset,
+          }),
+        );
+      } catch (e) {
+        setStatus(e instanceof Error ? e.message : String(e));
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    exploreOpen,
+    selected,
+    exploreText,
+    exploreType,
+    exploreFolder,
+    exploreSort,
+    exploreDesc,
+    exploreOffset,
+  ]);
+
+  // Only values the dataset really has are offered, so no filter can be a
+  // guess that returns nothing.
+  useEffect(() => {
+    if (!exploreOpen || selected === null) return;
+    let live = true;
+    void explorerFacets(selected)
+      .then((found) => {
+        if (live) setFacets(found);
+      })
+      .catch((e) => setStatus(e instanceof Error ? e.message : String(e)));
+    return () => {
+      live = false;
+    };
+  }, [exploreOpen, selected]);
+
   const goToHit = (hit: SearchHit) => {
     if (hit.lon === null || hit.lat === null) return;
     setMode("circle");
@@ -1091,6 +1180,23 @@ export default function App() {
         </section>
 
         <section>
+          <div className="section-head">
+            <h2>Data explorer</h2>
+            <button
+              className="link"
+              onClick={() => setExploreOpen((v) => !v)}
+              disabled={selected === null}
+            >
+              {exploreOpen ? "Hide" : "Open"}
+            </button>
+          </div>
+          <p className="hint">
+            Filter, sort and page through every feature in this dataset. Click a row to open
+            it on the map. Browsing never writes anything.
+          </p>
+        </section>
+
+        <section>
           <h2>Base map</h2>
           <div className="segmented">
             <button
@@ -1324,10 +1430,161 @@ export default function App() {
             ))}
           </ul>
         )}
+        {result && result.warnings.length > 0 && (
+          <ul className="warnings">
+            {result.warnings.slice(0, 5).map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        )}
       </aside>
 
       <div className={busy ? "map locked" : "map"}>
         <div className="map-canvas" ref={container} />
+        {exploreOpen && selected !== null && (
+          <section className="explorer" aria-label="Data explorer">
+            <header className="explorer-head">
+              <input
+                type="search"
+                placeholder="Filter name, description or folder"
+                aria-label="Filter features"
+                value={exploreText}
+                onChange={(e) => {
+                  setExploreOffset(0);
+                  setExploreText(e.target.value);
+                }}
+              />
+              <select
+                aria-label="Geometry type"
+                value={exploreType}
+                onChange={(e) => {
+                  setExploreOffset(0);
+                  setExploreType(e.target.value);
+                }}
+              >
+                <option value="">All types</option>
+                {(facets?.types ?? []).map(([kind, count]) => (
+                  <option key={kind} value={kind}>
+                    {kind} ({count.toLocaleString()})
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Folder"
+                value={exploreFolder}
+                onChange={(e) => {
+                  setExploreOffset(0);
+                  setExploreFolder(e.target.value);
+                }}
+              >
+                <option value="">All folders</option>
+                {(facets?.folders ?? []).map((path) => (
+                  <option key={path} value={path}>
+                    {path}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Sort by"
+                value={exploreSort}
+                onChange={(e) => {
+                  setExploreOffset(0);
+                  setExploreSort(e.target.value as ExplorerSort);
+                }}
+              >
+                <option value="name">Name</option>
+                <option value="folder">Folder</option>
+                <option value="type">Type</option>
+                <option value="area">Area</option>
+                <option value="length">Length</option>
+                <option value="id">Document order</option>
+              </select>
+              <button
+                className="ghost"
+                onClick={() => {
+                  setExploreOffset(0);
+                  setExploreDesc((v) => !v);
+                }}
+                title={exploreDesc ? "Descending" : "Ascending"}
+                aria-label={exploreDesc ? "Sort descending" : "Sort ascending"}
+              >
+                {exploreDesc ? "↓" : "↑"}
+              </button>
+              <button
+                className="danger"
+                onClick={() => setExploreOpen(false)}
+                aria-label="Close the explorer"
+              >
+                ×
+              </button>
+            </header>
+            {explorePage === null ? (
+              <p className="hint">Reading the index…</p>
+            ) : explorePage.rows.length === 0 ? (
+              <p className="hint">No feature matches these filters.</p>
+            ) : (
+              <div className="explorer-scroll">
+                <table className="explorer-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Folder</th>
+                      <th>Type</th>
+                      <th className="num">Land</th>
+                      <th className="num">Length</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {explorePage.rows.map((row) => (
+                      <tr
+                        key={row.id}
+                        tabIndex={0}
+                        onClick={() => void openFromExplorer(row.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void openFromExplorer(row.id);
+                          }
+                        }}
+                      >
+                        <td className="name">{row.name ?? "(no name)"}</td>
+                        <td className="dim">{row.folder ?? "—"}</td>
+                        <td className="dim">{row.geom_type ?? "—"}</td>
+                        <td className="num">{formatArea(row.area_m2)}</td>
+                        <td className="num">{formatLength(row.length_m)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <footer className="explorer-foot">
+              <span>
+                {explorePage && explorePage.total > 0
+                  ? `${(explorePage.offset + 1).toLocaleString()}–${(
+                      explorePage.offset + explorePage.rows.length
+                    ).toLocaleString()} of ${explorePage.total.toLocaleString()}`
+                  : "0 of 0"}
+              </span>
+              <span className="explorer-paging">
+                <button
+                  className="ghost"
+                  disabled={exploreOffset === 0}
+                  onClick={() => setExploreOffset((o) => Math.max(0, o - EXPLORE_PAGE))}
+                >
+                  Previous
+                </button>
+                <button
+                  className="ghost"
+                  disabled={!explorePage || exploreOffset + EXPLORE_PAGE >= explorePage.total}
+                  onClick={() => setExploreOffset((o) => o + EXPLORE_PAGE)}
+                >
+                  Next
+                </button>
+              </span>
+            </footer>
+          </section>
+        )}
         {detail && (
           <aside className="inspector">
             <div className="inspector-head">
@@ -1427,7 +1684,7 @@ export default function App() {
             {viewInfo.matched.toLocaleString()} features in view — zoom in for the rest.
           </p>
         )}
-        {basemap === "offline" && (
+        {basemap === "offline" && !exploreOpen && (
           <p className="map-note bottom">
             Offline grid — no tiles are requested. Drawing, preview and export work normally.
           </p>

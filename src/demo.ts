@@ -10,6 +10,9 @@
 import type {
   AreaSpec,
   Dataset,
+  ExplorerFacets,
+  ExplorerPage,
+  ExplorerQuery,
   FeatureCollection,
   FeatureDetail,
   MapView,
@@ -411,18 +414,27 @@ function toGeoJson(f: DemoFeature): unknown {
 }
 
 /** The demo's answer to a map click, mirroring the desktop command's shape. */
+/** Land area of a demo feature, the same way the core measures it. */
+function demoArea(f: DemoFeature): number {
+  return f.geometry.type === "Polygon" ? ringArea(f.geometry.coordinates[0]) : 0;
+}
+
+/** Outline length of a demo feature: a line, or every ring of a polygon. */
+function demoLength(f: DemoFeature): number {
+  if (f.geometry.type === "LineString") return lineLength(f.geometry.coordinates);
+  if (f.geometry.type === "Polygon") {
+    return f.geometry.coordinates.reduce((sum, ring) => sum + lineLength(ring), 0);
+  }
+  return 0;
+}
+
 export function demoFeatureDetail(id: number): FeatureDetail {
   const f = DEMO_FEATURES.find((x) => x.id === id);
   if (!f) throw new Error(`feature ${id} does not exist`);
   const positions = positionsOf(f.geometry);
   const [w, s, e, n] = bboxOf(positions);
-  const area_m2 = f.geometry.type === "Polygon" ? ringArea(f.geometry.coordinates[0]) : 0;
-  const length_m =
-    f.geometry.type === "LineString"
-      ? lineLength(f.geometry.coordinates)
-      : f.geometry.type === "Polygon"
-        ? f.geometry.coordinates.reduce((sum, ring) => sum + lineLength(ring), 0)
-        : 0;
+  const area_m2 = demoArea(f);
+  const length_m = demoLength(f);
   return {
     id: f.id,
     dataset_id: demoDatasetId,
@@ -484,6 +496,60 @@ export function demoPreview(spec: AreaSpec): Preview {
     sample: selected.slice(0, 5).map((f) => f.name),
     unnamed: 0,
     totals,
+  };
+}
+
+export function demoExplorerFacets(_datasetId: number): ExplorerFacets {
+  const types = new Map<string, number>();
+  for (const f of DEMO_FEATURES) {
+    types.set(f.geometry.type, (types.get(f.geometry.type) ?? 0) + 1);
+  }
+  return {
+    total: DEMO_FEATURES.length,
+    types: [...types.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+    folders: [...new Set(DEMO_FEATURES.map((f) => f.folder))].sort(),
+  };
+}
+
+/** The demo's answer to a page request, mirroring the SQL filter and order. */
+export function demoExplorerPage(query: ExplorerQuery): ExplorerPage {
+  const words = (query.text ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const folder = query.folder ?? "";
+  const matches = DEMO_FEATURES.filter((f) => {
+    const haystack = `${f.name} ${f.description} ${f.folder}`.toLowerCase();
+    if (!words.every((word) => haystack.includes(word))) return false;
+    if (query.geomType && f.geometry.type !== query.geomType) return false;
+    if (folder && f.folder !== folder && !f.folder.startsWith(`${folder} / `)) return false;
+    return true;
+  }).map((f) => ({
+    id: f.id,
+    name: f.name,
+    folder: f.folder,
+    geom_type: f.geometry.type as string,
+    area_m2: demoArea(f),
+    length_m: demoLength(f),
+  }));
+  const sign = query.descending ? -1 : 1;
+  matches.sort((a, b) => {
+    const cmp =
+      query.sort === "area"
+        ? a.area_m2 - b.area_m2
+        : query.sort === "length"
+          ? a.length_m - b.length_m
+          : query.sort === "folder"
+            ? (a.folder ?? "").localeCompare(b.folder ?? "")
+            : query.sort === "type"
+              ? (a.geom_type ?? "").localeCompare(b.geom_type ?? "")
+              : query.sort === "id"
+                ? a.id - b.id
+                : (a.name ?? "").localeCompare(b.name ?? "");
+    return cmp === 0 ? a.id - b.id : sign * cmp;
+  });
+  const limit = Math.min(query.limit, 500);
+  return {
+    total: matches.length,
+    offset: query.offset,
+    rows: matches.slice(query.offset, query.offset + limit),
   };
 }
 

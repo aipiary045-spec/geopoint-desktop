@@ -23,7 +23,7 @@ use geopoint_app::prefs::{self, AreaShape, SavedArea, Session};
 use geopoint_app::sysinfo::{self, LibraryFacts};
 use geopoint_app::{ExportPhase, ImportPhase, Library};
 use geopoint_core::search::{Circle, Point};
-use geopoint_core::store::MapGeometry;
+use geopoint_core::store::{ExplorerFilter, ExplorerSort, MapGeometry};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -194,6 +194,65 @@ struct FeatureDetailDto {
     attributes: Vec<(String, String)>,
     raw_xml: Option<String>,
     raw_xml_truncated: bool,
+}
+
+/// What the explorer table asked for. An absent filter is absent, not empty.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExplorerQueryDto {
+    dataset_id: i64,
+    text: Option<String>,
+    geom_type: Option<String>,
+    folder: Option<String>,
+    sort: Option<String>,
+    descending: bool,
+    limit: usize,
+    offset: usize,
+}
+
+impl ExplorerQueryDto {
+    fn to_filter(&self) -> ExplorerFilter {
+        let mut filter = ExplorerFilter::new(self.dataset_id);
+        filter.text = self.text.clone().filter(|t| !t.trim().is_empty());
+        filter.geom_type = self.geom_type.clone().filter(|t| !t.is_empty());
+        filter.folder = self.folder.clone().filter(|f| !f.is_empty());
+        filter.sort = match self.sort.as_deref() {
+            Some("name") => ExplorerSort::Name,
+            Some("folder") => ExplorerSort::Folder,
+            Some("type") => ExplorerSort::Type,
+            Some("area") => ExplorerSort::Area,
+            Some("length") => ExplorerSort::Length,
+            _ => ExplorerSort::Id,
+        };
+        filter.descending = self.descending;
+        filter.limit = self.limit;
+        filter.offset = self.offset;
+        filter
+    }
+}
+
+#[derive(Serialize)]
+struct ExplorerRowDto {
+    id: i64,
+    name: Option<String>,
+    folder: Option<String>,
+    geom_type: Option<String>,
+    area_m2: f64,
+    length_m: f64,
+}
+
+#[derive(Serialize)]
+struct ExplorerPageDto {
+    total: usize,
+    offset: usize,
+    rows: Vec<ExplorerRowDto>,
+}
+
+#[derive(Serialize)]
+struct ExplorerFacetsDto {
+    total: usize,
+    types: Vec<(String, i64)>,
+    folders: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -462,6 +521,52 @@ async fn search_features(
                 lat: h.lat,
             })
             .collect())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn explorer_page(
+    app: AppHandle,
+    query: ExplorerQueryDto,
+) -> Result<ExplorerPageDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let page = lib.explorer_page(&query.to_filter()).map_err(err)?;
+        Ok(ExplorerPageDto {
+            total: page.total,
+            offset: page.offset,
+            rows: page
+                .rows
+                .into_iter()
+                .map(|r| ExplorerRowDto {
+                    id: r.id,
+                    name: r.name,
+                    folder: r.folder,
+                    geom_type: r.geom_type,
+                    area_m2: r.area_m2,
+                    length_m: r.length_m,
+                })
+                .collect(),
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn explorer_facets(app: AppHandle, dataset_id: i64) -> Result<ExplorerFacetsDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = state.library.lock().map_err(err)?;
+        let facets = lib.explorer_facets(dataset_id).map_err(err)?;
+        Ok(ExplorerFacetsDto {
+            total: facets.total,
+            types: facets.types,
+            folders: facets.folders,
+        })
     })
     .await
     .map_err(err)?
@@ -952,6 +1057,8 @@ pub fn run() {
             export_area,
             map_shapes,
             search_features,
+            explorer_page,
+            explorer_facets,
             delete_dataset,
             storage_stats,
             cancel_operation,
