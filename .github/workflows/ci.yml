@@ -6,11 +6,12 @@ name: Checks
 # runs the same four checks that are run by hand before a commit — fmt, clippy,
 # `cargo test --workspace` and `npm run build` — on every push to `main`.
 #
-# It runs on Linux on purpose: the workspace crates (`geopoint-core`,
-# `geopoint-app`) are plain Rust with no GUI dependencies, so a Linux runner can
-# build and test them without the WebKit headers the Tauri shell needs.
-# `src-tauri` is a separate crate outside the workspace, so it is not built
-# here; the tag build on `windows-latest` is what compiles it.
+# The `checks` job runs on Linux on purpose: the workspace crates
+# (`geopoint-core`, `geopoint-app`) are plain Rust with no GUI dependencies, so a
+# Linux runner can build and test them without the WebKit headers the Tauri
+# shell needs. `src-tauri` is a separate crate with its own workspace and needs
+# a real Windows toolchain, so the `shell` job compiles it on `windows-latest`
+# on every push too, instead of leaving it to the tag build.
 on:
   push:
     branches: [main]
@@ -51,3 +52,41 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  # The shell cannot be built on the Linux job: it is its own workspace
+  # (`src-tauri/Cargo.toml`) and needs the Windows toolchain and WebView2
+  # headers. Compiling it here means a break in the Tauri layer shows up on the
+  # push that caused it, rather than when a release is tagged. Both
+  # configurations that matter are checked: the dev build, and the release build
+  # with `custom-protocol` — `lib.rs` refuses to compile a release without that
+  # feature, so a check that only covered debug would miss the shipped one.
+  shell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The shell builds into its own `src-tauri/target`, not the repo's.
+          workspaces: src-tauri
+
+      - name: Install front-end dependencies
+        run: npm ci
+
+      # `tauri::generate_context!` embeds `frontendDist` (`../dist`) at compile
+      # time, so the front end has to exist before the shell is checked.
+      - name: Build the front end
+        run: npm run build
+
+      - name: Check the shell (dev)
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Check the shell (release, custom-protocol)
+        run: cargo check --manifest-path src-tauri/Cargo.toml --release --features custom-protocol
