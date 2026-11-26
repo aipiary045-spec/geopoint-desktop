@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use geopoint_app::area::{Area, ExportMode};
 use geopoint_app::prefs::{self, AreaShape, SavedArea, Session};
 use geopoint_app::sysinfo::{self, LibraryFacts};
-use geopoint_app::{ExportPhase, ImportPhase, Library};
+use geopoint_app::{ExportPhase, ExportProgress, ImportPhase, Library};
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::{ExplorerFilter, ExplorerSort, MapGeometry};
 use serde::{Deserialize, Serialize};
@@ -358,7 +358,40 @@ async fn import_kmz(app: AppHandle, path: String) -> Result<ImportDto, String> {
     .map_err(err)?
 }
 
-/// Stop the import that is currently running, if any.
+/// Register a fresh flag so `cancel_operation` can stop the export about to run.
+fn begin_cancel(state: &AppState) -> Result<Arc<AtomicBool>, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    *state.cancel.lock().map_err(err)? = Some(cancel.clone());
+    Ok(cancel)
+}
+
+/// Drop the flag once the operation returns, so a later Cancel does not pretend
+/// to stop something that has already finished.
+fn end_cancel(state: &AppState) {
+    if let Ok(mut slot) = state.cancel.lock() {
+        *slot = None;
+    }
+}
+
+/// Forward an export's counts to the window's one progress bar.
+fn emit_export(app: &AppHandle, p: ExportProgress) {
+    let phase = match p.phase {
+        ExportPhase::Selecting => "selecting",
+        ExportPhase::Writing => "writing",
+        ExportPhase::Validating => "validating",
+    };
+    let _ = app.emit(
+        "progress",
+        ProgressDto {
+            phase: phase.to_string(),
+            done: p.done as u64,
+            total: p.total as u64,
+            features: p.done,
+        },
+    );
+}
+
+/// Stop the import or export that is currently running, if any.
 #[tauri::command]
 fn cancel_operation(state: State<'_, AppState>) -> bool {
     match state.cancel.lock() {
@@ -487,31 +520,18 @@ async fn export_area(
         } else {
             ExportMode::WholeFeatures
         };
-        let result = lib
-            .export_area_progress(
-                dataset_id,
-                &area.to_area(),
-                mode,
-                Path::new(&output),
-                Some("Exported by GeoPoint".to_string()),
-                &mut |p| {
-                    let phase = match p {
-                        ExportPhase::Selecting => "selecting",
-                        ExportPhase::Writing => "writing",
-                        ExportPhase::Validating => "validating",
-                    };
-                    let _ = app.emit(
-                        "progress",
-                        ProgressDto {
-                            phase: phase.to_string(),
-                            done: 0,
-                            total: 0,
-                            features: 0,
-                        },
-                    );
-                },
-            )
-            .map_err(err)?;
+        let cancel = begin_cancel(&state)?;
+        let exported = lib.export_area_cancellable(
+            dataset_id,
+            &area.to_area(),
+            mode,
+            Path::new(&output),
+            Some("Exported by GeoPoint".to_string()),
+            &cancel,
+            &mut |p| emit_export(&app, p),
+        );
+        end_cancel(&state);
+        let result = exported.map_err(err)?;
         let s = result.summary;
         Ok(ExportDto {
             output: s.output.display().to_string(),
@@ -959,9 +979,16 @@ async fn export_area_csv(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let lib = state.library.lock().map_err(err)?;
-        let report = lib
-            .export_area_csv(dataset_id, &area.to_area(), Path::new(&output))
-            .map_err(err)?;
+        let cancel = begin_cancel(&state)?;
+        let result = lib.export_area_csv_with(
+            dataset_id,
+            &area.to_area(),
+            Path::new(&output),
+            &cancel,
+            &mut |p| emit_export(&app, p),
+        );
+        end_cancel(&state);
+        let report = result.map_err(err)?;
         Ok(CsvDto {
             output: report.output.display().to_string(),
             rows: report.rows,
@@ -981,9 +1008,16 @@ async fn export_area_summary(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let lib = state.library.lock().map_err(err)?;
-        let report = lib
-            .export_area_summary(dataset_id, &area.to_area(), Path::new(&output))
-            .map_err(err)?;
+        let cancel = begin_cancel(&state)?;
+        let result = lib.export_area_summary_with(
+            dataset_id,
+            &area.to_area(),
+            Path::new(&output),
+            &cancel,
+            &mut |p| emit_export(&app, p),
+        );
+        end_cancel(&state);
+        let report = result.map_err(err)?;
         Ok(SummaryDto {
             output: report.output.display().to_string(),
             features: report.features,
@@ -1003,9 +1037,16 @@ async fn export_area_xlsx(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let lib = state.library.lock().map_err(err)?;
-        let report = lib
-            .export_area_xlsx(dataset_id, &area.to_area(), Path::new(&output))
-            .map_err(err)?;
+        let cancel = begin_cancel(&state)?;
+        let result = lib.export_area_xlsx_with(
+            dataset_id,
+            &area.to_area(),
+            Path::new(&output),
+            &cancel,
+            &mut |p| emit_export(&app, p),
+        );
+        end_cancel(&state);
+        let report = result.map_err(err)?;
         Ok(XlsxDto {
             output: report.output.display().to_string(),
             features: report.features,
@@ -1028,9 +1069,16 @@ async fn export_area_pdf(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let lib = state.library.lock().map_err(err)?;
-        let report = lib
-            .export_area_pdf(dataset_id, &area.to_area(), Path::new(&output))
-            .map_err(err)?;
+        let cancel = begin_cancel(&state)?;
+        let result = lib.export_area_pdf_with(
+            dataset_id,
+            &area.to_area(),
+            Path::new(&output),
+            &cancel,
+            &mut |p| emit_export(&app, p),
+        );
+        end_cancel(&state);
+        let report = result.map_err(err)?;
         Ok(PdfDto {
             output: report.output.display().to_string(),
             pages: report.pages,

@@ -2,7 +2,8 @@
 
 **Status:** Phase 2 complete in the core; Phase 3 partial (map, shapes, selection); Phase 4 and 4B
 partial; Phase 5 complete in the core (paged, measured explorer and WGS84 area within 0.1% of
-GeographicLib); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
+GeographicLib); Phase 6 partial (exports are cancellable and report progress; the files have not been
+opened in Excel, a GIS tool or a PDF reader); Phase 7 not started. The shell type-checks for Windows but has never opened a window, and a
 browser demo mode now exercises the map, area preview and search from a small fictional dataset; the window's preview is the export-ready selection itself.
 Nothing verified on Windows, in Google Earth, or with real KMZ files.
 **Rule of engagement:** one phase at a time, each phase ends with evidence (tests run, numbers
@@ -21,7 +22,7 @@ measured, limitations written down), and no phase starts until the previous one'
 | 4 | Geographic search: GPS, address, radius, polygon, extraction | **Partial** — radius and polygon selection are exact and benchmarked (270 ms and 153 ms at 100k hits); GPS and address lookup not started |
 | 4B | **KMZ subset export** — new standalone KMZ from a search result, validated by re-import | **Done for the core** — standalone KMZ written from the index with folders, sibling order, resources and unknown elements preserved, validated by re-import; optional clip-to-region with containment validation. Convex regions only. |
 | 5 | Data Explorer, filtering, measurements | **Complete in the core** — area/length measurement is cached per feature and shown in the preview, explorer and inspector in the unit the reader picks (m, km, ft, mi / m², ha, ac, km², sq mi), remembered in `prefs.json`; the explorer pages through the index with text, type and folder filters, six orders and row→map; `ExportSelection` is the single result set + measurement summary the KMZ, CSV, HTML and workbook writers consume. The explorer is paged rather than virtualised, by decision: 100 rows a page keeps the DOM at ~600 elements for any dataset, and a page of 100k costs 64 / 141 / 195 ms at offsets 0 / 50,000 / 99,900 (median of five; 34 / 69 / 99 ms on a quieter session). Area now uses WGS84 radii of curvature: a 0.01° square matches GeographicLib to 0.00001% at the equator and at 60°N, and schema v6 recomputes the cached areas of existing indexes (≈0.6–0.7 s per 100k features). No window has opened |
-| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection` (measured at 100k features: 1.18 s, 304 MB peak allocation, 328 MB process peak), and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Cancellable export jobs are not started, and no file has been opened in Excel or a PDF reader |
+| 6 | Tabular and document exports: CSV, XLSX, PDF | **Partial** — a quoted CSV table, a one-page HTML summary, a six-sheet XLSX workbook written from `ExportSelection`, and a PDF report with selection parameters, measurement summary, a wrapped multi-page feature table and fidelity notes, read back by `lopdf` in tests. Export jobs now report feature counts and can be cancelled (100k workbook: progress ends at 100,000/100,000; cancelling at 50,000 returns in 0.47 s and leaves no file; 2.01 s, 304 MB peak allocation, 324 MB process peak). The remaining criterion is opening the four formats in Excel, a GIS tool and a PDF reader — that needs a Windows machine |
 | 7 | Windows installer, packaging, upgrade testing | **Not started** — NSIS/MSI are configured (`currentUser`, embedded WebView2 bootstrapper) but never built, run, installed or upgraded; that needs a Windows machine |
 
 ---
@@ -343,9 +344,11 @@ than any tabular format can meet.)
 ### Exit criteria
 
 * All four formats open correctly in their target applications (Excel, GIS tool, PDF reader) — verified
-  by inspection, and where possible re-imported into GeoPoint.
+  by inspection, and where possible re-imported into GeoPoint. **Open:** no file has been opened in
+  Excel, Google Earth or a PDF reader; this needs a Windows machine.
 * A 100k-feature export completes without OOM and reports progress; cancellation leaves no partial file
-  presented as complete.
+  presented as complete. **Met 2026-11-26:** progress ends at 100,000/100,000, the workbook peaks at
+  304 MB allocated / 324 MB RSS, and cancelling halfway returns in 0.47 s with no file left.
 * Every export states what it omitted.
 
 ---
@@ -1948,3 +1951,52 @@ explorer or inspector; the 0.6–0.7 s migration cost is from one 100k index on 
 VM, not from a real user library; and the area is still a local projection — the
 tests pin small rings, not a 100 km or polar polygon, where it remains an
 approximation.
+
+### 2026-11-26 (cancellable exports) — one progress bar, one Cancel
+
+Exports now have the same shape as import: a callback carrying counts and an
+`AtomicBool` that a second command can set.
+
+* `ExportProgress { phase, done, total }` mirrors `ImportProgress`; the phases
+  already existed for the KMZ.
+* Every writer has a `_with` form — CSV, XLSX, PDF, the HTML summary, the area
+  KMZ (`export_area_cancellable`) and the dataset export
+  (`export_with_clip_cancellable`, over the core's `export_dataset_with`). The old
+  names delegate with a flag nobody sets, so existing callers and tests did not
+  change.
+* **Where cancellation bites:** every 256 rows while a tabular file is built,
+  every 400 features while a KMZ's markup is loaded, and once more before any
+  file is written. Each writer builds its bytes in memory and then does one
+  atomic rename, so a cancelled job creates no file, leaves no `.part`, and does
+  not touch an earlier export.
+* **The window:** the four export commands and the KMZ command register their
+  flag in the same slot `cancel_operation` reads and emit the same `progress`
+  event, so one bar and one Cancel button serve both jobs. The label reads
+  "Writing 50,000 of 100,000 features…".
+
+**Numbers** (`bench_xlsx`, 100k features, release):
+
+| | |
+|---|---|
+| Workbook written | 2.01 s, 5.9 MB, 304.3 MB peak allocation, 324.0 MB process RSS |
+| Progress | ended at 100,000 of 100,000 |
+| Cancelled at 50,000 | returned in 0.47 s, no file left |
+| Import, same run | 5.42 s (this VM ran ~2× slower than the session that measured 2.45 s) |
+
+**Tests:** `crates/geopoint-app/tests/export_cancel.rs` (7): progress is monotonic,
+ends at the total, and the CSV has 601 lines; CSV, XLSX and PDF cancelled
+mid-build return `LibraryError::Cancelled` and leave neither file nor `.part`; the
+KMZ stops between 400-feature load chunks; an earlier file survives a cancelled
+export byte for byte; a flag already set writes nothing. `cargo test --workspace`
+**256 passed**.
+
+**Not cancellable, deliberately or not:** the row query (`report_rows`), the
+selection, and the KMZ validation re-import each run to completion. The first two
+are single queries measured in fractions of a second at 100k; validation is why a
+cancel arriving after the file is written is ignored — reporting a complete file
+as cancelled would be a lie, and truncating it would be worse.
+
+**Not verified:** no window, so the shared bar and the Cancel button have not been
+clicked; no file has been opened in Excel, Google Earth or a PDF reader, so the
+formats' inspection criterion stays open; the 100k cancel figures are from the
+synthetic workbook, not a real KMZ.

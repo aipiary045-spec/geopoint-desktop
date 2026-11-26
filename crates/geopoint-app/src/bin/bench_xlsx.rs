@@ -13,7 +13,7 @@
 //! above each phase's own baseline, so the import does not hide the export.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use geopoint_app::area::Area;
@@ -184,8 +184,31 @@ fn main() {
     );
 
     let phase = phase_start();
-    let report = lib.export_selection_xlsx(&selection, &output).unwrap();
+    let never = AtomicBool::new(false);
+    let mut last = (0usize, 0usize);
+    let report = lib
+        .export_selection_xlsx_with(&selection, &output, &never, &mut |p| {
+            last = (p.done, p.total);
+        })
+        .unwrap();
     phase_end("write the XLSX workbook", phase);
+    println!("progress ended at {} of {} features", last.0, last.1);
+
+    // Cancellation at scale: stop after half the rows and prove nothing is left.
+    let stopped_output = root.join("cancelled.xlsx");
+    let cancel = AtomicBool::new(false);
+    let phase = phase_start();
+    let stopped = lib.export_selection_xlsx_with(&selection, &stopped_output, &cancel, &mut |p| {
+        if p.done >= FEATURES / 2 {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    phase_end("cancel the 100k workbook halfway", phase);
+    println!(
+        "cancelled: {}, file left behind: {}",
+        stopped.is_err(),
+        stopped_output.exists()
+    );
     assert_eq!(report.features, FEATURES);
     assert_eq!(report.attributes, FEATURES, "one attribute per feature");
     assert_eq!(report.folders, FEATURES / FOLDER_SIZE);

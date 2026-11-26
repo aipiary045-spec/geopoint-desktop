@@ -15,13 +15,14 @@
 //!   a report written from the index must be reproducible without one.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use geopoint_core::store::ReportRow;
 use printpdf::*;
 
 use crate::report::{describe_area, utc_stamp};
 use crate::selection::ExportSelection;
-use crate::{write_atomic, Library, LibraryError};
+use crate::{check_cancel, write_atomic, ExportPhase, ExportProgress, Library, LibraryError};
 
 /// What the report contains, for the window to report.
 #[derive(Debug, Clone)]
@@ -472,8 +473,27 @@ impl Library {
         area: &crate::area::Area,
         output: &Path,
     ) -> Result<PdfReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_area_pdf_with(dataset_id, area, output, &never, &mut |_| {})
+    }
+
+    /// Select and write the PDF report, honouring cancellation.
+    pub fn export_area_pdf_with(
+        &self,
+        dataset_id: i64,
+        area: &crate::area::Area,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<PdfReport, LibraryError> {
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Selecting,
+            done: 0,
+            total: 0,
+        });
         let selection = self.prepare_export(dataset_id, area)?;
-        self.export_selection_pdf(&selection, output)
+        self.export_selection_pdf_with(&selection, output, cancel, progress)
     }
 
     /// Write an already-measured selection as a printable PDF report.
@@ -482,7 +502,21 @@ impl Library {
         selection: &ExportSelection,
         output: &Path,
     ) -> Result<PdfReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_selection_pdf_with(selection, output, &never, &mut |_| {})
+    }
+
+    /// Write the PDF report, stopping when asked.
+    pub fn export_selection_pdf_with(
+        &self,
+        selection: &ExportSelection,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<PdfReport, LibraryError> {
+        check_cancel(cancel)?;
         let rows = self.store().report_rows(&selection.feature_ids)?;
+        let total = rows.len();
         let unsupported = self.store().unsupported(selection.dataset_id)?;
         let written = utc_stamp();
 
@@ -498,7 +532,15 @@ impl Library {
         table_header(&mut ops, y);
         y -= TABLE_HEADER;
 
-        for row in &rows {
+        for (i, row) in rows.iter().enumerate() {
+            if i % 256 == 0 {
+                check_cancel(cancel)?;
+                progress(ExportProgress {
+                    phase: ExportPhase::Writing,
+                    done: i,
+                    total,
+                });
+            }
             let name = name_lines(&row.name.clone().unwrap_or_else(|| "(no name)".to_string()));
             let height = row_height(name.len());
             if y - height < BOTTOM {
@@ -533,6 +575,13 @@ impl Library {
         for (i, page) in pages.iter_mut().enumerate() {
             footer(page, i + 1, page_count);
         }
+
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Writing,
+            done: total,
+            total,
+        });
 
         let mut doc = PdfDocument::new("GeoPoint area report");
         let built: Vec<PdfPage> = pages

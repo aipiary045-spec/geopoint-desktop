@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use geopoint_core::clip::ClipRegion;
-use geopoint_core::export::{export_dataset, DatasetExportOptions, ExportError};
+use geopoint_core::export::{export_dataset_with, DatasetExportOptions, ExportError};
 use geopoint_core::ingest::{ingest_with, IngestError, IngestObserver};
 use geopoint_core::kmz::ArchiveLimits;
 use geopoint_core::measure::Totals;
@@ -104,6 +104,27 @@ pub enum ExportPhase {
     Selecting,
     Writing,
     Validating,
+}
+
+/// One progress update for an export, shaped like [`ImportProgress`].
+///
+/// `done`/`total` count features: selected while selecting, written while
+/// writing (loaded, for a KMZ), and re-imported while validating. A phase whose
+/// size is not known yet reports `total: 0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportProgress {
+    pub phase: ExportPhase,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// Stop an export that was asked to stop.
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), LibraryError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(LibraryError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Bytes to reserve before indexing a source of `source_bytes`.
@@ -573,6 +594,47 @@ impl Library {
         clip: Option<ClipRegion>,
         progress: &mut dyn FnMut(ExportPhase),
     ) -> Result<ExportSummary, LibraryError> {
+        let never = AtomicBool::new(false);
+        // The coarse callback reports phase changes, not every count update.
+        let mut last: Option<ExportPhase> = None;
+        self.export_with_clip_cancellable(
+            dataset_id,
+            feature_ids,
+            output,
+            provenance,
+            clip,
+            &never,
+            &mut |p| {
+                if last != Some(p.phase) {
+                    last = Some(p.phase);
+                    progress(p.phase);
+                }
+            },
+        )
+    }
+
+    /// Export, reporting how far it has got and stopping when `cancel` is set.
+    ///
+    /// Cancellation is honoured while the features are loaded and clipped. Once
+    /// the file has been written, the job is done: the validation re-import runs
+    /// to completion, because reporting a complete file as cancelled would be a
+    /// lie and truncating it would be worse.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_with_clip_cancellable(
+        &self,
+        dataset_id: DatasetId,
+        feature_ids: Option<Vec<FeatureId>>,
+        output: &Path,
+        provenance: Option<String>,
+        clip: Option<ClipRegion>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<ExportSummary, LibraryError> {
+        check_cancel(cancel)?;
+        let total = match &feature_ids {
+            Some(ids) => ids.len(),
+            None => self.store().feature_ids(dataset_id)?.len(),
+        };
         let sha = self
             .store
             .dataset_sha(dataset_id)?
@@ -581,8 +643,7 @@ impl Library {
             .find_original(&sha)
             .ok_or(LibraryError::MissingOriginal(dataset_id))?;
 
-        progress(ExportPhase::Writing);
-        let report = export_dataset(
+        let report = export_dataset_with(
             &self.store,
             dataset_id,
             &original,
@@ -593,9 +654,25 @@ impl Library {
                 provenance,
                 clip: clip.clone(),
             },
-        )?;
+            cancel,
+            &mut |done, all| {
+                progress(ExportProgress {
+                    phase: ExportPhase::Writing,
+                    done,
+                    total: all.max(total),
+                });
+            },
+        )
+        .map_err(|e| match e {
+            ExportError::Cancelled => LibraryError::Cancelled,
+            other => LibraryError::from(other),
+        })?;
 
-        progress(ExportPhase::Validating);
+        progress(ExportProgress {
+            phase: ExportPhase::Validating,
+            done: 0,
+            total: report.features,
+        });
         let scratch = self.root.join("scratch").join("verify");
         let validation = match &clip {
             Some(region) => {

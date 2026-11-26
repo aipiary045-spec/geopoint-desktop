@@ -15,12 +15,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use rust_xlsxwriter::{Color, Format, Workbook, Worksheet, XlsxError};
 
 use crate::report::{clip, describe_area, utc_stamp};
 use crate::selection::ExportSelection;
-use crate::{write_atomic, Library, LibraryError};
+use crate::{check_cancel, write_atomic, ExportPhase, ExportProgress, Library, LibraryError};
 
 /// What the workbook contains, for the window to report.
 #[derive(Debug, Clone)]
@@ -56,8 +57,27 @@ impl Library {
         area: &crate::area::Area,
         output: &Path,
     ) -> Result<WorkbookReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_area_xlsx_with(dataset_id, area, output, &never, &mut |_| {})
+    }
+
+    /// Select and write the workbook, honouring cancellation.
+    pub fn export_area_xlsx_with(
+        &self,
+        dataset_id: i64,
+        area: &crate::area::Area,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<WorkbookReport, LibraryError> {
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Selecting,
+            done: 0,
+            total: 0,
+        });
         let selection = self.prepare_export(dataset_id, area)?;
-        self.export_selection_xlsx(&selection, output)
+        self.export_selection_xlsx_with(&selection, output, cancel, progress)
     }
 
     /// Write an already-measured selection as an Excel workbook.
@@ -66,7 +86,21 @@ impl Library {
         selection: &ExportSelection,
         output: &Path,
     ) -> Result<WorkbookReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_selection_xlsx_with(selection, output, &never, &mut |_| {})
+    }
+
+    /// Write the workbook, stopping when asked.
+    pub fn export_selection_xlsx_with(
+        &self,
+        selection: &ExportSelection,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<WorkbookReport, LibraryError> {
+        check_cancel(cancel)?;
         let rows = self.store().report_rows(&selection.feature_ids)?;
+        let total = rows.len();
         let unsupported = self.store().unsupported(selection.dataset_id)?;
 
         let header = Format::new()
@@ -98,6 +132,14 @@ impl Library {
         )?;
         features_sheet.set_freeze_panes(1, 0)?;
         for (i, row) in rows.iter().enumerate() {
+            if i % 256 == 0 {
+                check_cancel(cancel)?;
+                progress(ExportProgress {
+                    phase: ExportPhase::Writing,
+                    done: i,
+                    total,
+                });
+            }
             let r = i as u32 + 1;
             features_sheet.write_string(r, 0, row.name.clone().unwrap_or_default())?;
             features_sheet.write_string(r, 1, row.folder.clone().unwrap_or_default())?;
@@ -287,6 +329,12 @@ impl Library {
 
         // One buffer, one atomic rename: a cancelled or crashed write can never
         // leave a half workbook that looks complete.
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Writing,
+            done: total,
+            total,
+        });
         let bytes = workbook.save_to_buffer()?;
         write_atomic(output, &bytes)?;
 

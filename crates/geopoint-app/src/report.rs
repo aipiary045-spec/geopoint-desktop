@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use geopoint_core::measure::Totals;
@@ -14,7 +15,7 @@ use geopoint_core::store::DatasetId;
 
 use crate::area::Area;
 use crate::selection::ExportSelection;
-use crate::{write_atomic, Library, LibraryError};
+use crate::{check_cancel, write_atomic, ExportPhase, ExportProgress, Library, LibraryError};
 
 #[derive(Debug, Clone)]
 pub struct CsvReport {
@@ -44,8 +45,27 @@ impl Library {
         area: &Area,
         output: &Path,
     ) -> Result<CsvReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_area_csv_with(dataset_id, area, output, &never, &mut |_| {})
+    }
+
+    /// Select and write a CSV, honouring cancellation and reporting progress.
+    pub fn export_area_csv_with(
+        &self,
+        dataset_id: DatasetId,
+        area: &Area,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<CsvReport, LibraryError> {
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Selecting,
+            done: 0,
+            total: 0,
+        });
         let selection = self.prepare_export(dataset_id, area)?;
-        self.export_selection_csv(&selection, output)
+        self.export_selection_csv_with(&selection, output, cancel, progress)
     }
 
     /// Write an already-measured selection as a CSV table.
@@ -57,7 +77,25 @@ impl Library {
         selection: &ExportSelection,
         output: &Path,
     ) -> Result<CsvReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_selection_csv_with(selection, output, &never, &mut |_| {})
+    }
+
+    /// Write an already-measured selection as CSV, stopping when asked.
+    ///
+    /// The rows are read in one query, so cancellation is checked every 256
+    /// rows while the text is built and once more before the file is written;
+    /// a cancelled export therefore creates no file at all.
+    pub fn export_selection_csv_with(
+        &self,
+        selection: &ExportSelection,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<CsvReport, LibraryError> {
+        check_cancel(cancel)?;
         let rows = self.store().report_rows(&selection.feature_ids)?;
+        let total = rows.len();
         let mut text = String::with_capacity(rows.len() * 160 + 512);
         // Excel needs the BOM to read UTF-8 without mangling names.
         text.push('\u{feff}');
@@ -72,7 +110,15 @@ impl Library {
             "Description",
             "Attributes",
         ]));
-        for row in &rows {
+        for (i, row) in rows.iter().enumerate() {
+            if i % 256 == 0 {
+                check_cancel(cancel)?;
+                progress(ExportProgress {
+                    phase: ExportPhase::Writing,
+                    done: i,
+                    total,
+                });
+            }
             text.push_str(&csv_row(&[
                 &row.name.clone().unwrap_or_default(),
                 &row.folder.clone().unwrap_or_default(),
@@ -92,10 +138,16 @@ impl Library {
                     .join("; "),
             ]));
         }
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Writing,
+            done: total,
+            total,
+        });
         write_atomic(output, text.as_bytes())?;
         Ok(CsvReport {
             output: output.to_path_buf(),
-            rows: rows.len(),
+            rows: total,
         })
     }
 
@@ -109,8 +161,22 @@ impl Library {
         area: &Area,
         output: &Path,
     ) -> Result<SummaryReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_area_summary_with(dataset_id, area, output, &never, &mut |_| {})
+    }
+
+    /// Select and write the HTML summary, honouring cancellation.
+    pub fn export_area_summary_with(
+        &self,
+        dataset_id: DatasetId,
+        area: &Area,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<SummaryReport, LibraryError> {
+        check_cancel(cancel)?;
         let selection = self.prepare_export(dataset_id, area)?;
-        self.export_selection_summary(&selection, output)
+        self.export_selection_summary_with(&selection, output, cancel, progress)
     }
 
     /// Write an already-measured selection as a one-page HTML summary.
@@ -119,7 +185,25 @@ impl Library {
         selection: &ExportSelection,
         output: &Path,
     ) -> Result<SummaryReport, LibraryError> {
+        let never = AtomicBool::new(false);
+        self.export_selection_summary_with(selection, output, &never, &mut |_| {})
+    }
+
+    /// Write the HTML summary, stopping when asked.
+    pub fn export_selection_summary_with(
+        &self,
+        selection: &ExportSelection,
+        output: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<SummaryReport, LibraryError> {
+        check_cancel(cancel)?;
         let rows = self.store().report_rows(&selection.feature_ids)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Writing,
+            done: 0,
+            total: rows.len(),
+        });
         let totals = selection.totals;
         let dataset = selection.dataset_name.clone();
 
@@ -220,6 +304,12 @@ impl Library {
              </body></html>\n",
         );
 
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Writing,
+            done: rows.len(),
+            total: rows.len(),
+        });
         write_atomic(output, html.as_bytes())?;
         Ok(SummaryReport {
             output: output.to_path_buf(),

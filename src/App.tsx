@@ -123,7 +123,9 @@ function progressLabel(p: Progress): string {
     case "selecting":
       return "Finding features in the area…";
     case "writing":
-      return "Writing the KMZ…";
+      return p.total > 0
+        ? `Writing ${p.done.toLocaleString()} of ${p.total.toLocaleString()} features…`
+        : "Writing the file…";
     case "validating":
       return "Validating by re-importing the export…";
     default:
@@ -1474,7 +1476,7 @@ export default function App() {
           <section className="progress">
             <div className="progress-head">
               <span>{busy}</span>
-              {isDesktop && busy === "Importing…" && (
+              {isDesktop && busy !== null && busy !== "Removing…" && (
                 <button
                   type="button"
                   className="link"

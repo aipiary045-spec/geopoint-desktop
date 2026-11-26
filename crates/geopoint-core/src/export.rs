@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -64,6 +65,8 @@ pub enum ExportError {
     ClipRemovedEverything,
     #[error("the original archive changed during export")]
     SourceModified,
+    #[error("cancelled")]
+    Cancelled,
     #[error(transparent)]
     Store(#[from] crate::store::StoreError),
     #[error(transparent)]
@@ -702,10 +705,50 @@ mod db_export {
         output: &Path,
         opts: &DatasetExportOptions,
     ) -> Result<ExportReport, ExportError> {
+        let never = AtomicBool::new(false);
+        export_dataset_with(
+            store,
+            dataset_id,
+            archive,
+            output,
+            opts,
+            &never,
+            &mut |_, _| {},
+        )
+    }
+
+    /// Write a standalone KMZ, reporting how many features have been loaded and
+    /// stopping when `cancel` is set.
+    ///
+    /// Loading the stored markup is the long stage at 100k features, so it is
+    /// done in chunks of 400 with a check between each; the archive write itself
+    /// is one pass and is not interrupted. A cancelled export writes nothing.
+    pub fn export_dataset_with(
+        store: &Store,
+        dataset_id: DatasetId,
+        archive: &Path,
+        output: &Path,
+        opts: &DatasetExportOptions,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<ExportReport, ExportError> {
         let source_before = hash_file(archive)?;
         let mut warnings: Vec<String> = Vec::new();
 
-        let mut features = store.export_features(dataset_id, opts.feature_ids.as_deref())?;
+        let wanted: Vec<FeatureId> = match &opts.feature_ids {
+            Some(ids) => ids.clone(),
+            None => store.feature_ids(dataset_id)?,
+        };
+        let total = wanted.len();
+        let mut features: Vec<ExportFeature> = Vec::with_capacity(total);
+        for chunk in wanted.chunks(400) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ExportError::Cancelled);
+            }
+            features.extend(store.export_features(dataset_id, Some(chunk))?);
+            progress(features.len(), total);
+        }
+        features.sort_by_key(|f| f.id);
         if features.is_empty() {
             return Err(ExportError::EmptySelection);
         }
@@ -937,6 +980,14 @@ mod db_export {
             out = text.into_bytes();
         }
 
+        // The last point at which cancelling changes anything: after this the
+        // archive is written in one pass, and a half-written KMZ would be worse
+        // than none.
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        progress(features.len(), total);
+
         let tmp = temp_path(output);
         if let Some(parent) = output.parent() {
             if !parent.as_os_str().is_empty() {
@@ -1058,4 +1109,4 @@ mod db_export {
     }
 }
 
-pub use db_export::{export_dataset, DatasetExportOptions};
+pub use db_export::{export_dataset, export_dataset_with, DatasetExportOptions};

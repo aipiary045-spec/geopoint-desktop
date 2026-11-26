@@ -7,12 +7,13 @@
 //! testable end to end.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use geopoint_core::clip::{ClipError, ClipRegion};
 use geopoint_core::search::{Circle, Point};
 use geopoint_core::store::DatasetId;
 
-use crate::{ExportPhase, ExportSummary, Library, LibraryError};
+use crate::{check_cancel, ExportPhase, ExportProgress, ExportSummary, Library, LibraryError};
 
 /// The area the user picked.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +90,43 @@ impl Library {
         provenance: Option<String>,
         progress: &mut dyn FnMut(ExportPhase),
     ) -> Result<AreaExport, AreaError> {
-        progress(ExportPhase::Selecting);
+        let never = AtomicBool::new(false);
+        // The coarse callback reports phase changes, not every count update.
+        let mut last: Option<ExportPhase> = None;
+        self.export_area_cancellable(
+            dataset_id,
+            area,
+            mode,
+            output,
+            provenance,
+            &never,
+            &mut |p| {
+                if last != Some(p.phase) {
+                    last = Some(p.phase);
+                    progress(p.phase);
+                }
+            },
+        )
+    }
+
+    /// The same journey, reporting counts and stopping when `cancel` is set.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_area_cancellable(
+        &self,
+        dataset_id: DatasetId,
+        area: &Area,
+        mode: ExportMode,
+        output: &Path,
+        provenance: Option<String>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(ExportProgress),
+    ) -> Result<AreaExport, AreaError> {
+        check_cancel(cancel)?;
+        progress(ExportProgress {
+            phase: ExportPhase::Selecting,
+            done: 0,
+            total: 0,
+        });
         // The same measured object the preview and the tabular writers use, so
         // the KMZ's "selected" count is the one the user was shown.
         let selection = self.prepare_export(dataset_id, area)?;
@@ -106,12 +143,13 @@ impl Library {
             }),
         };
 
-        let summary = self.export_with_clip_progress(
+        let summary = self.export_with_clip_cancellable(
             dataset_id,
             Some(selection.feature_ids),
             output,
             provenance,
             clip,
+            cancel,
             progress,
         )?;
         Ok(AreaExport {
