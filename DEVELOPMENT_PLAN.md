@@ -2661,3 +2661,24 @@ of the name test, then reverted. Build clean, 88 tests pass. Screenshots:
 
 **Not verified:** unnamed pipelines in a real KMZ, dense label fields, glyph loading in the Tauri
 window.
+
+### 2026-11-27 (polygon marks) — pads say their name too
+
+Oil pads are polygons and had nothing on the map. The line marks became feature marks.
+
+**Changed (`src/App.tsx`):**
+
+* `lineMarks()` → `featureMarks()`; source `line-marks` → `feature-marks`; layers `line-mid` /
+  `line-name` → `mark-dot` / `mark-name`.
+* New `geometryAnchor()` and `ringCentroid()`: lines keep the middle vertex, polygons use the
+  area-weighted centroid of their outer ring (largest part for a MultiPolygon), so a pad's label sits
+  inside the pad rather than on its fence line.
+* Click and hover hit-tests updated to the new layer ids.
+
+**Verified** at 1366 × 768: labels sit inside "Millbrook Common", "Low Fell reservoir" and
+"High Tor crags"; the line labels are unchanged; clicking "Millbrook Common" opens the Polygon
+feature (80.29 ha). Build clean, 88 tests pass. Screenshots: `pad-labels.png`,
+`pad-labels-crop.png`, `pad-label-click.png`.
+
+**Not verified:** unnamed pads in a real KMZ, dense fields, ring-shaped polygons (centroid lands in
+the hole).

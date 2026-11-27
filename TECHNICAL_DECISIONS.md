@@ -1139,3 +1139,30 @@ was verified by temporarily inverting the name test so named lines drew dots, th
 
 **Not verified:** a real KMZ whose pipelines have no name, how a dense label field looks (the demo
 has five lines), and glyph loading in the Tauri WebView2.
+
+**Polygon addendum.** Lines were not the only anonymous features: an oil pad is a polygon, and it had
+no name on the map either. The mark now covers both — `featureMarks()` (was `lineMarks()`) walks every
+feature, and `geometryAnchor()` decides where its mark goes:
+
+* **Lines** keep the middle vertex, which is on the line by definition.
+* **Polygons** use the **area centroid** of the outer ring, computed from the ring's cross products.
+  A ring's middle vertex is a corner, so a pad's name would have sat on its fence line; a bounding-box
+  centre would have fallen outside an L-shaped pad. An area-weighted centroid sits where the shape
+  actually is, however unevenly its vertices are spaced.
+* **MultiPolygons** use the largest part, so a pad drawn as one block plus a sliver is labelled on the
+  block.
+* **Degenerate rings** (zero area) and features with no usable ring get no mark: there is no inside
+  to put one in.
+
+Everything else is unchanged from ADR-030: a name is drawn horizontally just above the mark, an
+unnamed feature gets the hollow dot, both carry the feature's id, both are in the click and hover
+hit-tests, and the label layer still starts at zoom 10.
+
+**Verified** at 1366 × 768 on the demo dataset: four named polygons show labels at their centroids
+inside their outlines ("Millbrook Common", "Low Fell reservoir", "High Tor crags"), the four line
+labels are unchanged, and clicking the "Millbrook Common" label opens the inspector for that
+**Polygon** (80.29 ha). `npm run build` clean, `npx vitest run` **88 passed**.
+
+**Not verified:** an unnamed pad in a real KMZ, dense fields, and a ring-shaped pad whose centroid
+would fall inside its hole — the mark would land in the middle of the hole, which is the one shape
+where an area centroid is the wrong answer.

@@ -182,31 +182,82 @@ const EXPLORE_PAGE = 100;
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
 
 /**
- * One mark at the middle of every line: a label if the line has a name, a hollow
- * dot if it does not.
+ * Area centroid of a closed ring, in the same lon/lat as the ring.
  *
- * Text laid along a pipeline (`symbol-placement: line`) follows every dogleg,
- * and a zigzagging pipe has names running at every angle and some of them
- * upside down. A horizontal label at one place on the line is what a route map
- * actually does, and it gives an unnamed line somewhere to be clicked.
+ * A ring's middle vertex is a corner, not its middle: a pad's label would sit
+ * on the fence line and an L-shaped pad's dot would sit on the dogleg. The
+ * polygon is weighted, so a shape with an uneven vertex spacing still lands in
+ * the right place.
+ */
+const ringCentroid = (ring: number[][]): { point: [number, number]; area: number } | null => {
+  if (ring.length < 3) return null;
+  let twiceArea = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [x0, y0] = ring[j];
+    const [x1, y1] = ring[i];
+    const cross = x0 * y1 - x1 * y0;
+    twiceArea += cross;
+    cx += (x0 + x1) * cross;
+    cy += (y0 + y1) * cross;
+  }
+  if (twiceArea === 0) return null;
+  return { point: [cx / (3 * twiceArea), cy / (3 * twiceArea)], area: Math.abs(twiceArea / 2) };
+};
+
+/** Where a line or a polygon should carry its mark, in lon/lat. */
+const geometryAnchor = (
+  geometry: { type?: string; coordinates?: unknown },
+): [number, number] | null => {
+  if (geometry.type === "LineString") {
+    const coords = geometry.coordinates as number[][] | undefined;
+    return coords && coords.length > 0 ? (coords[Math.floor(coords.length / 2)] as [number, number]) : null;
+  }
+  if (geometry.type === "Polygon") {
+    const rings = geometry.coordinates as number[][][] | undefined;
+    return rings?.[0] ? (ringCentroid(rings[0])?.point ?? null) : null;
+  }
+  if (geometry.type === "MultiPolygon") {
+    // The largest part, so a pad drawn as one big block plus a sliver is
+    // labelled on the block.
+    const parts = geometry.coordinates as number[][][][] | undefined;
+    let best: { point: [number, number]; area: number } | null = null;
+    for (const part of parts ?? []) {
+      const found = part[0] ? ringCentroid(part[0]) : null;
+      if (found && (best === null || found.area > best.area)) best = found;
+    }
+    return best?.point ?? null;
+  }
+  return null;
+};
+
+/**
+ * One mark at the middle of every line and every polygon: its name if it has
+ * one, a hollow dot if it does not.
  *
- * The mark carries the line's id, so clicking it opens the pipeline's own
+ * Text laid along a line (`symbol-placement: line`) follows every dogleg, and a
+ * zigzagging pipe has names running at every angle and some of them upside
+ * down. A horizontal label at one place on the feature is what a route map
+ * actually does, and it gives an unnamed feature somewhere to be clicked.
+ *
+ * The mark carries the feature's id, so clicking it opens that feature's own
  * inspector rather than a marker's.
  */
-const lineMarks = (collection: FeatureCollection): FeatureCollection => {
+const featureMarks = (collection: FeatureCollection): FeatureCollection => {
   const features: unknown[] = [];
   for (const raw of collection.features) {
     const feature = raw as {
       properties?: Record<string, unknown>;
       geometry?: { type?: string; coordinates?: unknown };
     };
-    if (feature.geometry?.type !== "LineString") continue;
-    const coords = feature.geometry.coordinates as number[][] | undefined;
-    if (!coords || coords.length === 0) continue;
+    if (!feature.geometry) continue;
+    const anchor = geometryAnchor(feature.geometry);
+    if (anchor === null) continue;
     const name = typeof feature.properties?.name === "string" ? feature.properties.name.trim() : "";
     features.push({
       type: "Feature",
-      geometry: { type: "Point", coordinates: coords[Math.floor(coords.length / 2)] },
+      geometry: { type: "Point", coordinates: anchor },
       properties: { id: feature.properties?.id ?? null, name },
     });
   }
@@ -458,7 +509,7 @@ export default function App() {
   const setFeatureData = useCallback(
     (collection: FeatureCollection) => {
       setSource("features", collection);
-      setSource("line-marks", lineMarks(collection));
+      setSource("feature-marks", featureMarks(collection));
     },
     [setSource],
   );
@@ -564,13 +615,14 @@ export default function App() {
       },
     });
 
-    // One mark per line. A named line gets its name; an unnamed one gets a
-    // hollow dot, which reads as something to click rather than as a placemark.
-    m.addSource("line-marks", { type: "geojson", data: empty() as never });
+    // One mark per line and per polygon. A named one gets its name; an unnamed
+    // one gets a hollow dot, which reads as something to click rather than as a
+    // placemark.
+    m.addSource("feature-marks", { type: "geojson", data: empty() as never });
     m.addLayer({
-      id: "line-mid",
+      id: "mark-dot",
       type: "circle",
-      source: "line-marks",
+      source: "feature-marks",
       filter: ["==", ["get", "name"], ""],
       paint: {
         "circle-radius": 5,
@@ -580,9 +632,9 @@ export default function App() {
       },
     });
     m.addLayer({
-      id: "line-name",
+      id: "mark-name",
       type: "symbol",
-      source: "line-marks",
+      source: "feature-marks",
       filter: ["!=", ["get", "name"], ""],
       // Below this the whole network is on screen and every label is a collision.
       minzoom: 10,
@@ -824,7 +876,7 @@ export default function App() {
       if (e.originalEvent.buttons !== 0) return;
       if (!m.getLayer("features-fill")) return;
       const hit = m.queryRenderedFeatures(e.point, {
-        layers: ["features-points", "features-line", "features-edge", "line-mid", "line-name"],
+        layers: ["features-points", "features-line", "features-edge", "mark-dot", "mark-name"],
       });
       m.getCanvas().style.cursor = hit.length > 0 ? "pointer" : "";
       const rawId = Number(hit[0]?.properties?.id);
@@ -871,7 +923,7 @@ export default function App() {
         return;
       }
       const hit = m.queryRenderedFeatures(e.point, {
-        layers: ["features-points", "features-line", "features-edge", "line-mid", "line-name"],
+        layers: ["features-points", "features-line", "features-edge", "mark-dot", "mark-name"],
       });
       const id = Number(hit[0]?.properties?.id);
       if (hit.length > 0 && Number.isInteger(id)) {
