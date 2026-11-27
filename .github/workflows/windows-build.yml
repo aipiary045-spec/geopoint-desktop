@@ -128,13 +128,25 @@ jobs:
             a restored session, "show in folder" / "open in Google Earth", and CSV
             plus a printable HTML summary of the area.
 
-            **New in v0.1.4:** search for an address and jump the map there (OpenStreetMap's
+            **New in v0.1.6:** the map was hard to read, so it was redrawn. Pipelines
+            are drawn as infrastructure now — a pale casing under a dark core, twice
+            the old weight — so a pipe reads as a pipe instead of a gray hairline,
+            and pointing at one highlights it. Every named pipeline, pad and area
+            carries its name on the map, set level at the middle of the feature;
+            anything unnamed gets a small hollow dot. Clicking a name or a dot opens
+            that feature's details, the same as clicking the shape. The street map is
+            Positron (pale roads, so the data wins), the cursor becomes a hand over
+            anything clickable, and the text and controls were enlarged and re-fitted
+            so the panels no longer overlap and the export button is on screen at
+            1366 × 768 and on a small laptop.
+
+            **Also new in v0.1.4:** search for an address and jump the map there (OpenStreetMap's
             Nominatim, spaced to one request a second, cached for 30 days, attribution
             shown), a reworked area panel with the export in a pinned bar, radius presets
             that follow the chosen unit, a radius slider that can sit on 1,609.344 m, a
             sortable explorer, an accessible map canvas, and a session message log.
 
-            **Fixed in v0.1.5:** v0.1.4 could not save a KMZ at all. Every area command —
+            **Also fixed in v0.1.5:** v0.1.4 could not save a KMZ at all. Every area command —
             the preview, "Save area" and all five export formats — was rejected with
             `invalid args 'area' for command 'export_area': missing field 'radius_m'`.
             The Rust enum camel-cased its variant names but not its field names, so it
@@ -158,3 +170,5 @@ jobs:
             **Still unverified:** neither artifact has been launched yet, so a
             first-run problem is possible. There is no code signing (SmartScreen
             warns), and real 100–500 MB KMZ files have not been timed on Windows.
+            Feature names are drawn with map-font glyphs fetched from OpenFreeMap, so
+            on a machine with no network the shapes still draw and the names do not.

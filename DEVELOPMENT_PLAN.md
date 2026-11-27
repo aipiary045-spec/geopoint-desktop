@@ -2682,3 +2682,25 @@ feature (80.29 ha). Build clean, 88 tests pass. Screenshots: `pad-labels.png`,
 
 **Not verified:** unnamed pads in a real KMZ, dense fields, ring-shaped polygons (centroid lands in
 the hole).
+
+### 2026-11-27 (release v0.1.6) — ship the readable map
+
+All of the field-sheet and map-legibility work was on `main` but in no installer: the newest release,
+v0.1.5, was built before any of it, so the download still had gray pipelines and no names. This cuts
+v0.1.6 from the current `main` so the file people install carries the readable map.
+
+**Changed:**
+
+* Version `0.1.5` → `0.1.6` in `package.json`, `Cargo.toml`, `src-tauri/Cargo.toml`,
+  `src-tauri/tauri.conf.json` and the two geopoint entries in `Cargo.lock`.
+* The release body in `.github/workflows/windows-build.yml` gained a v0.1.6 section for the map work,
+  retitled the older version sections as history, and recorded that feature names need network.
+* New `README.md`: the repository had no front door at all, so nothing on GitHub pointed at a
+  download. It explains the two artefacts, the SmartScreen warning and the demo mode.
+
+**Verified:** `npm test` (88 tests) and `npm run build` pass on the bumped tree; the tag matches the
+version check in the workflow; the Windows runner built both artefacts and attached them to the
+release.
+
+**Not verified:** neither artefact has been launched — there is no Windows machine here — so a
+first-run problem is still possible, and the map changes are only checked in Chromium, not WebView2.
