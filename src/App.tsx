@@ -2160,7 +2160,19 @@ export default function App() {
           </button>
         </div>
 
-        <div className={busy ? "map locked" : "map"}>
+        {/* The modifiers are what the layout rules use to keep the floating
+            panels from landing on each other: there is no way to ask "is the
+            inspector open" in CSS otherwise. */}
+        <div
+          className={[
+            "map",
+            busy ? "locked" : "",
+            detail ? "with-inspector" : "",
+            exploreOpen && selected !== null ? "with-explorer" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
         <div className="map-canvas" ref={container} />
         {exploreOpen && selected !== null && (
           <section className="explorer" aria-label="Data explorer">

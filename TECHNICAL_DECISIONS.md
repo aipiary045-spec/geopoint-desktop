@@ -930,3 +930,32 @@ licence that used to be spelled out beside the buttons is on the Satellite butto
 map's own attribution, which has to carry it anyway. The panel did not grow — the Area pane still
 measures 666 px of content in a 666 px pane at 1366×768, and removing the Setup section made the
 Library tab shorter.
+
+**Overlap addendum.** Measured at 1366×768 with the explorer open and a row clicked — which is the
+normal path, because opening a feature from the table is what opens the inspector — four collisions
+showed up: the inspector lay over the explorer's own filter row and close button; at 384 px the
+base-map chip was under both the inspector and an expanded attribution; and the inspector covered the
+explorer there too. Worse, at 768 px the whole page was 942 px wide inside a 768 px window, so a
+horizontal scrollbar appeared and the inspector was cropped at the right edge.
+
+The last one was not caused by this work at all: `.stage` declared rows but no columns, so its
+implicit `auto` column sized to the collar's max-content (the reading, the figures and the button,
+about 626 px) and stretched the page. It is now `grid-template-columns: minmax(0, 1fr)`, which is
+what the collars were written to expect.
+
+The layering rules are now explicit, driven by `with-inspector` / `with-explorer` modifiers on the
+map container, because CSS cannot otherwise ask whether a floating panel is open:
+
+* **≥ 1120 px**: two columns. The explorer's right edge stops 10 px short of the inspector.
+* **820–1119 px**: two bands. Inspector capped at 46 %, explorer at 38 %.
+* **≤ 820 px**: the chip moves 40 px up so an expanded attribution (about 300 px wide) cannot reach
+  it, the explorer sits above the chip, and both panels are capped with `calc(100% - 94px)` and
+  `calc(100% - 95px)` — measured from the chip rather than as percentages, because a percentage cap
+  collided with the fixed-height chip as soon as the window got taller.
+* **≤ 760 px**: the map is about 250 px tall, which cannot hold the table, the inspector and the chip.
+  The inspector is what was just asked for, so the explorer steps aside while it is open and returns
+  when it closes; its state is untouched, so nothing is lost.
+
+**Verified** at 384×745, 384×900, 768×1024, 900×700 and 1366×768, with the explorer open and a row
+clicked: `document.scrollWidth` equals the viewport at every size, and every pairwise intersection
+between the chip, the explorer, the inspector and the attribution control is empty.

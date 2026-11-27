@@ -2507,3 +2507,33 @@ not lengthen the panel; Setup no longer matches “Base map”. With the explore
 at 694 px against the chip's top at 699 px, so nothing overlaps. `npm run build` clean,
 `npx vitest run` **88 passed**. Screenshots: `switch-street.png`, `switch-satellite.png`,
 `switch-explorer.png`.
+
+### 2026-11-27 (overlays) — checked the chip at every width and fixed four collisions
+
+**Measured** (1366×768 with the explorer open and a row clicked, which is the normal path because
+clicking a row opens the inspector), then fixed in `src/styles.css` and `src/App.tsx`:
+
+* **The inspector covered the explorer** at 1366: its filter row and close button were underneath.
+  Now `≥1120 px` puts them in two columns (`explorer { right: 356px }`), `820–1119 px` in two vertical
+  bands, and `≤760 px` the explorer steps aside while the inspector is open and returns when it
+  closes. The map container carries `with-inspector` / `with-explorer` modifiers so the layout can
+  depend on what is actually open.
+* **The chip was buried** at 384: under the inspector and under an expanded attribution. It now sits
+  40 px up at `≤820 px`, above the attribution, and everything else moves above it. Caps are
+  `calc(100% - 94px)` / `calc(100% - 95px)` measured from the chip, not percentages — a percentage cap
+  collided with the fixed-height chip as soon as the window got taller.
+* **The page was 942 px wide inside a 768 px window** — a horizontal scrollbar and a cropped
+  inspector. This predates the base-map work: `.stage` declared rows but no columns, so its implicit
+  `auto` column sized to the collar's max-content (≈626 px). It now declares
+  `grid-template-columns: minmax(0, 1fr)`.
+
+**Verified** at 384×745, 384×900, 768×1024, 900×700 and 1366×768 with the explorer open and a row
+clicked: `document.scrollWidth` equals the viewport at every width, and the chip/explorer/inspector/
+attribution intersections are all empty. At 1366 the explorer ends at 1010 px and the inspector starts
+at 1020; at 768 the inspector is fully inside the window (422–758) with no page scrollbar; at 384 the
+inspector is 155 px tall and scrolls internally with the chip and attribution clear below it.
+`npm run build` clean, `npx vitest run` **88 passed**. Screenshots: `done-1366x768.png`,
+`done-768x1024.png`, `done-384x745.png`.
+
+**Not verified:** the Tauri window (Chromium preview only), and the table's own horizontal scroll at
+384–900 px, which is by design but cramped.

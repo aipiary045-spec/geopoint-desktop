@@ -404,6 +404,10 @@ input[type="text"].area-name { font-size: 12px; }
 /* ---- The stage: collar, map, collar -------------------------------------- */
 .stage {
   display: grid;
+  /* Without an explicit column the implicit one is `auto`, which sizes to the
+     collar's max-content (the reading plus the figures plus the button, ~626 px)
+     and pushes the whole page wider than the window. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   min-width: 0;
   height: 100%;
@@ -757,6 +761,20 @@ input[type="text"].area-name { font-size: 12px; }
 .explorer-table th[aria-sort="ascending"],
 .explorer-table th[aria-sort="descending"] { color: var(--ink); }
 
+/* Two floating panels, two jobs, and only one column each.
+   Opening a row in the explorer opens the inspector, so both are open at once
+   as a matter of course. They used to be laid on top of each other: the
+   inspector covered the explorer's own close button and its filter row. */
+@media (min-width: 1120px) {
+  .map.with-inspector .explorer { right: 356px; }
+}
+
+/* Not enough width for two columns: give each a vertical band instead. */
+@media (max-width: 1119px) {
+  .map.with-inspector .inspector { max-height: 46%; }
+  .map.with-inspector.with-explorer .explorer { max-height: 38%; }
+}
+
 /* The inspector floats over the map so opening a feature never moves the view. */
 .inspector {
   position: absolute;
@@ -851,6 +869,23 @@ input[type="text"].area-name { font-size: 12px; }
   .collar-top .count { font-size: 21px; }
   .collar { padding: 6px 10px; }
   .loglist li { grid-template-columns: 1fr; gap: 0; }
+
+  /* A 250 px map cannot hold the explorer, the inspector and the map key at
+     once. The inspector is what was just asked for, so the table steps aside
+     while it is open and comes back when it closes — its state is untouched. */
+  .map.with-inspector.with-explorer .explorer { display: none; }
+}
+
+/* An expanded attribution is about 300 px wide, so on a narrow map it lands on
+   the base-map switch. The switch moves above it and the floating panels move
+   above the switch. These caps are measured from the chip rather than written
+   as percentages: the chip is a fixed height, and a percentage cap collided
+   with it as soon as the window got taller. */
+@media (max-width: 820px) {
+  .basemap-switch { bottom: 40px; }
+  .explorer { bottom: 84px; }
+  .map.with-explorer .explorer { max-height: calc(100% - 94px); }
+  .map.with-inspector .inspector { max-height: calc(100% - 95px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
