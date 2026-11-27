@@ -2320,11 +2320,14 @@ by the tag build. The fix itself has not been exercised by saving a KMZ in the a
   needs WebKit/GTK headers on Linux and WebView2 on Windows; the Windows runner is already there and
   it is the toolchain the shipped exe uses. `--lib` keeps it to the library target, so only the
   crate's own unit tests run — no GUI, no window, no `generate_context!` runtime.
-* **Scope:** this covers pushes to `main` (`ci.yml`'s only trigger, unchanged). A tag build still runs
-  `npx tauri build` alone, so tagging a commit whose tests never ran is possible; running them there
-  as well is an open item, not part of this change.
+**Ran on the push (`1d8bf97`, Actions run 45921306585):** the `checks` job passed, and in the
+`shell` job the new step "Test the shell's payload contracts" ran from 01:15:46 to 01:20:29 UTC and
+**passed**, followed by the release `cargo check` (69 s) and a green job. The test step adds about
+4.5 minutes to the Windows job — the link plus a cold dev-profile build of the Tauri dependency graph,
+which `cargo check` never needed.
 
-**Not verified:** the step has not run yet — this VM has no Windows toolchain and no WebKit headers, so
-whether `cargo test --lib` links and executes on the runner will only be known from the first `Checks`
-run after the push. The two tests themselves pass under the same serde version in the scratch crate
-(`artifacts/serdecheck`), so a failure would be build wiring, not the assertions.
+**Not verified:** the step's log was not read to the end (the job log is ~1 MB and the download only
+returns its head), so "2 passed" is inferred from the step's exit status, not seen. What is pinned is
+that a failing assertion, a panicking `expect`, or a non-compiling test now turns the push red instead
+of staying invisible. A tag build still runs `npx tauri build` alone, so tagging a commit whose tests
+never ran remains possible; running them there as well is an open item, not part of this change.
