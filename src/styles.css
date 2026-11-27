@@ -31,16 +31,16 @@ html, body, #root { height: 100%; margin: 0; }
 body {
   background: var(--paper);
   color: var(--ink);
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
 
 .app {
   display: grid;
-  /* 344, not 316: the panel carries 15 px body text now, and a column sized
+  /* 332, not 316: the panel carries 14 px body text now, and a column sized
      for 13 px wrapped every label and squeezed the radius field. */
-  grid-template-columns: 344px minmax(0, 1fr);
+  grid-template-columns: 332px minmax(0, 1fr);
   height: 100%;
   background: var(--paper);
 }
@@ -81,14 +81,14 @@ body {
   border-bottom: 1px solid var(--rule);
 }
 .brand h1 {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: 0.01em;
   margin: 0;
 }
 .brand p {
   margin: 1px 0 0;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.35;
   color: var(--ink-muted);
   max-width: 170px;
@@ -106,9 +106,9 @@ body {
   border: 0;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
-  padding: 12px 0 10px;
+  padding: 11px 0 9px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-muted);
   cursor: pointer;
@@ -137,7 +137,7 @@ body {
 .pane > section:first-child { border-top: 0; padding-top: 0; }
 
 h2 {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink);
   margin: 0;
@@ -151,9 +151,9 @@ button.primary {
   color: var(--paper);
   border: 0;
   border-radius: 6px;
-  padding: 11px 18px;
+  padding: 10px 16px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.01em;
   cursor: pointer;
@@ -174,7 +174,7 @@ label {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-muted);
 }
@@ -185,10 +185,10 @@ input[type="number"], input[type="text"], input[type="search"], select {
   color: var(--ink);
   border: 1px solid var(--rule-strong);
   border-radius: 4px;
-  /* ~40 px tall: a target that does not need a steady hand. */
-  padding: 10px 10px;
+  /* ~36 px tall: a comfortable target without becoming a touch control. */
+  padding: 9px 9px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
 }
 /* A hairline track and a small magenta head, the way a scale rule is drawn —
    the stock control's grey trough and glossy knob belong to another app. */
@@ -196,7 +196,7 @@ input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 26px;
+  height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -206,17 +206,17 @@ input[type="range"]::-webkit-slider-runnable-track { height: 3px; background: va
 input[type="range"]::-moz-range-track { height: 3px; background: var(--rule-strong); }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 20px;
-  height: 20px;
-  margin-top: -9.5px;
+  width: 16px;
+  height: 16px;
+  margin-top: -6.5px;
   border-radius: 50%;
   background: var(--area);
   border: 2px solid var(--paper);
   box-shadow: 0 0 0 1px var(--area);
 }
 input[type="range"]::-moz-range-thumb {
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--area);
   border: 2px solid var(--paper);
@@ -231,7 +231,7 @@ input::placeholder { color: #8b958d; }
 .radius { display: grid; grid-template-columns: 1fr 92px 12px; gap: 8px; align-items: center; }
 /* The box beside the slider works in metres whatever unit the label above
    reads in, so it says so rather than leaving "2000" to be guessed at. */
-.radius .unit { font-size: 12.5px; color: var(--ink-muted); }
+.radius .unit { font-size: 12px; color: var(--ink-muted); }
 
 /* Results are a printed list: a rule between rows, no boxes. */
 .hits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -242,15 +242,15 @@ input::placeholder { color: #8b958d; }
   color: var(--ink);
   border: 0;
   border-bottom: 1px solid var(--rule);
-  padding: 9px 2px;
+  padding: 8px 2px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 1px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
 }
-.hit span { color: var(--ink-muted); font-size: 12.5px; }
+.hit span { color: var(--ink-muted); font-size: 12px; }
 .hit:hover { background: var(--field); }
 
 .datasets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
@@ -265,7 +265,7 @@ input::placeholder { color: #8b958d; }
   background: transparent;
   color: var(--ink-muted);
   cursor: pointer;
-  font-size: 17px;
+  font-size: 15px;
   line-height: 1;
 }
 .danger:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
@@ -278,20 +278,20 @@ input::placeholder { color: #8b958d; }
   color: var(--ink);
   border: 1px solid transparent;
   border-radius: 5px;
-  padding: 9px 9px;
+  padding: 8px 8px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 1px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
 }
-.row span { color: var(--ink-muted); font-size: 12.5px; }
+.row span { color: var(--ink-muted); font-size: 12px; }
 .row:hover { border-color: var(--rule-strong); }
 .row.active { border-color: var(--ink); background: var(--field); }
 
-.hint { color: var(--ink-muted); font-size: 13.5px; margin: 0; line-height: 1.5; }
-.sample { margin: 0; font-size: 13px; color: var(--ink-muted); }
+.hint { color: var(--ink-muted); font-size: 13px; margin: 0; line-height: 1.5; }
+.sample { margin: 0; font-size: 12.5px; color: var(--ink-muted); }
 
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .break { overflow-wrap: anywhere; }
@@ -301,12 +301,12 @@ dl div {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  font-size: 14px;
+  font-size: 13px;
   border-bottom: 1px dotted var(--rule);
   padding-bottom: 3px;
 }
 dt { color: var(--ink-muted); }
-dd { margin: 0; font-family: var(--mono); font-size: 13.5px; }
+dd { margin: 0; font-family: var(--mono); font-size: 13px; }
 
 .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .seg {
@@ -314,9 +314,9 @@ dd { margin: 0; font-family: var(--mono); font-size: 13.5px; }
   color: var(--ink-dim);
   border: 1px solid var(--rule-strong);
   border-radius: 5px;
-  padding: 11px 8px;
+  padding: 10px 8px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
@@ -329,32 +329,32 @@ dd { margin: 0; font-family: var(--mono); font-size: 13.5px; }
 
 /* A typed coordinate pair: wide enough for a full DMS string, plus Go. */
 .coord-row { display: grid; grid-template-columns: minmax(0, 1fr) 60px; gap: 6px; }
-.coord-row input[type="text"] { font-family: var(--mono); font-size: 13.5px; }
+.coord-row input[type="text"] { font-family: var(--mono); font-size: 13px; }
 .coord-row input[aria-invalid="true"] { border-color: var(--danger); }
-.coord-error { margin: 0; color: var(--danger); font-size: 13px; line-height: 1.45; }
+.coord-error { margin: 0; color: var(--danger); font-size: 12.5px; line-height: 1.45; }
 
 /* Address results: the list scrolls, the attribution never does. */
 .addr-results { max-height: 168px; overflow-y: auto; border-top: 1px solid var(--rule); }
-.attribution { margin: 0; color: var(--ink-muted); font-size: 12px; line-height: 1.4; }
+.attribution { margin: 0; color: var(--ink-muted); font-size: 11.5px; line-height: 1.4; }
 
 .ghost {
   background: transparent;
   color: var(--ink);
   border: 1px solid var(--rule-strong);
   border-radius: 5px;
-  padding: 10px 12px;
+  padding: 9px 11px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
 }
 .ghost:hover:not(:disabled) { background: var(--field); border-color: var(--ink-dim); }
 .ghost:disabled { opacity: 0.35; cursor: not-allowed; }
-.ghost.small { padding: 8px 10px; font-size: 13.5px; }
+.ghost.small { padding: 7px 9px; font-size: 13px; }
 
 /* First-run check: one row per thing that can go wrong before a KMZ does. */
 .checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
-.check-row { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+.check-row { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
 .check-row .mark {
   flex: 0 0 15px;
   width: 15px;
@@ -364,7 +364,7 @@ dd { margin: 0; font-family: var(--mono); font-size: 13.5px; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   line-height: 1;
 }
@@ -383,37 +383,37 @@ dd { margin: 0; font-family: var(--mono); font-size: 13.5px; }
   border: 1px solid var(--rule);
   border-radius: 4px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.45;
   white-space: pre;
   color: var(--ink-dim);
 }
 
-.check { flex-direction: row; align-items: center; gap: 7px; color: var(--ink); font-size: 14px; font-weight: 400; }
+.check { flex-direction: row; align-items: center; gap: 7px; color: var(--ink); font-size: 13px; font-weight: 400; }
 .check input {
   accent-color: var(--area);
   margin: 0;
-  /* A box you can hit, not an 11 px square beside a 15 px label. */
-  width: 18px;
-  height: 18px;
+  /* A box you can hit, not an 11 px square beside a 14 px label. */
+  width: 16px;
+  height: 16px;
 }
 
 .notice {
   margin: 0;
   padding: 8px 9px;
   border-radius: 4px;
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.5;
   background: var(--field);
   color: var(--ink-dim);
   border: 1px solid var(--rule);
 }
-.notice code { font-size: 12.5px; font-family: var(--mono); }
+.notice code { font-size: 12px; font-family: var(--mono); }
 
-.problems { margin: 0; padding-left: 16px; color: var(--danger); font-size: 13px; }
-.warnings { margin: 0; padding-left: 16px; color: var(--warn); font-size: 13px; }
+.problems { margin: 0; padding-left: 16px; color: var(--danger); font-size: 12.5px; }
+.warnings { margin: 0; padding-left: 16px; color: var(--warn); font-size: 12.5px; }
 
-input[type="text"].area-name { font-size: 14px; }
+input[type="text"].area-name { font-size: 13px; }
 
 /* ---- The stage: collar, map, collar -------------------------------------- */
 .stage {
@@ -439,7 +439,7 @@ input[type="text"].area-name { font-size: 14px; }
   border-top: 1px solid var(--rule-strong);
   padding: 5px 14px;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ink-muted);
   gap: 8px;
 }
@@ -459,7 +459,7 @@ input[type="text"].area-name { font-size: 14px; }
 /* Nothing to count yet: a muted rule reads as "no figure", not as a bullet. */
 .count.empty { color: var(--rule-strong); }
 .caption {
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--ink-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -475,7 +475,7 @@ input[type="text"].area-name { font-size: 14px; }
 .figures {
   margin: 0;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ink-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -509,11 +509,11 @@ input[type="text"].area-name { font-size: 14px; }
   background: transparent;
   color: var(--ink-dim);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
-  /* 35 px tall on a 41 px chip: the same order as the panel's own segments,
+  /* 33 px tall on a 37 px chip: the same order as the panel's own segments,
      which is what a trackpad needs, without becoming a toolbar. */
-  padding: 8px 12px;
+  padding: 7px 11px;
   border-radius: 4px;
   cursor: pointer;
 }
@@ -524,10 +524,10 @@ input[type="text"].area-name { font-size: 14px; }
 .chip-rule { width: 1px; align-self: stretch; margin: 3px 3px; background: var(--rule-strong); }
 .map-seg.zoom {
   font-family: var(--mono);
-  font-size: 17px;
+  font-size: 15px;
   line-height: 1;
-  min-width: 38px;
-  padding: 8px 10px;
+  min-width: 34px;
+  padding: 7px 9px;
 }
 
 .map { position: relative; min-height: 200px; overflow: hidden; background: var(--paper); }
@@ -545,7 +545,7 @@ input[type="text"].area-name { font-size: 14px; }
   margin: 0;
   padding: 6px 9px;
   border-radius: 4px;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.4;
   background: var(--field);
   color: var(--ink-dim);
@@ -580,7 +580,7 @@ input[type="text"].area-name { font-size: 14px; }
 
 /* MapLibre's own chrome, rewritten for paper. */
 .maplibregl-ctrl-attrib {
-  font-size: 12px;
+  font-size: 11.5px;
   background: rgba(246, 247, 243, 0.88) !important;
   color: var(--ink-muted);
 }
@@ -592,7 +592,7 @@ input[type="text"].area-name { font-size: 14px; }
 .setup { display: flex; flex-direction: column; gap: 12px; }
 .setup > summary {
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-dim);
 }
@@ -603,7 +603,7 @@ input[type="text"].area-name { font-size: 14px; }
 /* The exact centre: two inputs that matter once a session. */
 .exact summary, .diag summary {
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -627,7 +627,7 @@ input[type="text"].area-name { font-size: 14px; }
   border-radius: 4px;
   padding: 7px 10px;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 .chip:hover { border-color: var(--ink-dim); }
@@ -636,7 +636,7 @@ input[type="text"].area-name { font-size: 14px; }
   color: var(--ink);
   margin-left: 6px;
   font-family: var(--mono);
-  font-size: 13.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -650,7 +650,7 @@ input[type="text"].area-name { font-size: 14px; }
   margin: auto 0 0;
   padding-top: 11px;
   border-top: 1px solid var(--rule);
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--ink-muted);
 }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
@@ -662,14 +662,14 @@ input[type="text"].area-name { font-size: 14px; }
 
 /* Progress: a printed rule that fills. */
 .progress { display: flex; flex-direction: column; gap: 6px; }
-.progress-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; }
+.progress-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .link {
   background: none;
   border: 0;
   padding: 0;
   color: var(--ink);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -700,7 +700,7 @@ input[type="text"].area-name { font-size: 14px; }
   background: var(--ink);
   color: #eef0ec;
   box-shadow: 0 10px 28px rgba(22, 27, 26, 0.28);
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.45;
 }
 .toast-close {
@@ -708,7 +708,7 @@ input[type="text"].area-name { font-size: 14px; }
   background: transparent;
   color: rgba(238, 240, 236, 0.65);
   cursor: pointer;
-  font-size: 17px;
+  font-size: 15px;
   line-height: 1;
   padding: 0 2px;
 }
@@ -719,9 +719,8 @@ input[type="text"].area-name { font-size: 14px; }
   left: 10px;
   right: 10px;
   /* Above the base-map switch, which stays reachable with the explorer open. */
-  /* Padding above the base-map chip, which grew to 42 px with the larger type:
-     10 px margin + 42 px chip + 6 px of air. */
-  bottom: 58px;
+  /* Clearance above the base-map chip: 10 px margin + 37 px chip + 7 px air. */
+  bottom: 54px;
   z-index: 3;
   max-height: min(54%, 470px);
   display: flex;
@@ -735,10 +734,10 @@ input[type="text"].area-name { font-size: 14px; }
 }
 .explorer-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .explorer-head input[type="search"] { flex: 1 1 180px; min-width: 140px; }
-.explorer-head select { width: auto; max-width: 170px; font-size: 13.5px; }
+.explorer-head select { width: auto; max-width: 170px; font-size: 13px; }
 .explorer-head .ghost, .explorer-head .danger { flex: 0 0 auto; }
 .explorer-scroll { overflow: auto; min-height: 0; border-top: 1px solid var(--rule); }
-.explorer-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.explorer-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .explorer-table th {
   position: sticky;
   top: 0;
@@ -746,7 +745,7 @@ input[type="text"].area-name { font-size: 14px; }
   background: var(--field);
   text-align: left;
   color: var(--ink-dim);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   border-bottom: 1px solid var(--rule-strong);
   padding: 0;
@@ -758,7 +757,7 @@ input[type="text"].area-name { font-size: 14px; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.explorer-table td.num { font-family: var(--mono); font-size: 13px; }
+.explorer-table td.num { font-family: var(--mono); font-size: 12.5px; }
 .explorer-table tbody tr { cursor: pointer; }
 .explorer-table tbody tr:hover td { background: var(--paper); }
 .explorer-table tbody tr:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
@@ -770,7 +769,7 @@ input[type="text"].area-name { font-size: 14px; }
   justify-content: space-between;
   gap: 8px;
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ink-muted);
 }
 .explorer-paging { display: flex; gap: 6px; }
@@ -822,8 +821,8 @@ input[type="text"].area-name { font-size: 14px; }
   box-shadow: 0 14px 34px rgba(22, 27, 26, 0.16);
 }
 .inspector-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.inspector-head strong { font-size: 15px; font-weight: 600; }
-.inspector .attrs { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.inspector-head strong { font-size: 14px; font-weight: 600; }
+.inspector .attrs { border-collapse: collapse; width: 100%; font-size: 13px; }
 .inspector .attrs th {
   text-align: left;
   color: var(--ink-muted);
@@ -835,7 +834,7 @@ input[type="text"].area-name { font-size: 14px; }
 .inspector .attrs td { padding: 3px 0; overflow-wrap: anywhere; }
 .inspector .prose {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--ink-dim);
   max-height: 160px;
@@ -851,7 +850,7 @@ input[type="text"].area-name { font-size: 14px; }
   border: 1px solid var(--rule);
   border-radius: 4px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -872,14 +871,14 @@ input[type="text"].area-name { font-size: 14px; }
   display: grid;
   grid-template-columns: 46px 1fr;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.45;
   color: var(--ink-dim);
 }
 .loglist time {
   color: var(--ink-muted);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.5px;
   white-space: nowrap;
 }
 
@@ -904,16 +903,28 @@ input[type="text"].area-name { font-size: 14px; }
   .map.with-inspector.with-explorer .explorer { display: none; }
 }
 
-/* An expanded attribution is about 300 px wide, so on a narrow map it lands on
-   the base-map switch. The switch moves above it and the floating panels move
-   above the switch. These caps are measured from the chip rather than written
-   as percentages: the chip is a fixed height, and a percentage cap collided
-   with it as soon as the window got taller. */
-@media (max-width: 820px) {
+/* An expanded attribution is about 340 px wide and the switch is about 280, so
+   below roughly 1020 px of map the two cannot share the bottom edge — which is
+   what a 910 px window is on a 1366 screen at 150 % scaling. The switch moves
+   above the attribution and the floating panels move above the switch. These
+   caps are measured from the chip rather than written as percentages: the chip
+   is a fixed height, and a percentage cap collided with it as soon as the
+   window got taller. */
+@media (max-width: 1020px) {
   .basemap-switch { bottom: 40px; }
-  .explorer { bottom: 94px; }
+  .explorer { bottom: 90px; }
   .map.with-explorer .explorer { max-height: calc(100% - 94px); }
   .map.with-inspector .inspector { max-height: calc(100% - 95px); }
+}
+
+/* A short window cannot give the table both a head and rows: the inspector's
+   band plus the explorer's leaves the table showing its header and footer and
+   no rows at all, which is worse than not showing it. 1366 × 768 at 150 %
+   scaling is 910 × 512, and that is where this bites. Same deal as the narrow
+   rule above: the inspector is what was just asked for, and the table comes
+   back when it closes. */
+@media (max-height: 600px) {
+  .map.with-inspector.with-explorer .explorer { display: none; }
 }
 
 /* The demo banner is the only thing in the map's top-left corner, and at these

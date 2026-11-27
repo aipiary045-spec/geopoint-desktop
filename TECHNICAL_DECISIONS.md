@@ -1024,3 +1024,36 @@ moved the scale label from 1 km to 500 m at 1366 and 2 km → 1 km → 500 m →
 
 **Not verified:** the Tauri window (Chromium preview only), and any real use by the intended
 user — the sizes here are argued from standards, not from watching him work.
+
+**Recalibration addendum.** ADR-028 above over-read the brief. The user is an adult with plenty of
+experience of ordinary software and less of this kind of tool — not someone with low vision — so
+a 15 px body and 40 px controls made the app look like a large-print edition and cost it panel
+space. The scale was brought back to a comfortable middle: body **14 px**, labels and table rows
+**13**, hints 12.5, floor 11.5 (the collar's figures), inputs and buttons ~36 px tall, radius thumb
+16 px, checkbox 16 px, base-map chip 37 px, panel 332 px. What stays from the pass is everything
+that was about *understanding* rather than *seeing*: the single centre disclosure, the plain
+wording, the zoom buttons, the radius box's "m", and the taller map in narrow windows.
+
+**Scaling addendum.** A 1366 × 768 laptop at 125 % scaling gives a 1093 × 614 CSS viewport and at
+150 % gives 910 × 512 — smaller than the 1366 × 768 the sheet was designed against. Checked with
+the explorer open and a row clicked, at both: the page does not scroll (`scrollWidth` and
+`scrollHeight` equal the viewport), and **Export KMZ is fully inside the viewport in both** at
+(969–1079, 7–46) and (786–896, 7–46). Two defects surfaced and were fixed:
+
+* **The switch and the attribution collided at 910.** The chip is ~280 px wide and an expanded
+  attribution ~340, so they cannot share the bottom edge of a 578 px map. The narrow-layout
+  breakpoint moved from 820 to **1020 px** (the same rules, earlier), which is where a 910 px
+  window now sits — the switch moves above the attribution instead of under it.
+* **The table collapsed to its header and footer at 512 px tall.** Two bands plus the chip left
+  the explorer's scroll area at zero height: it rendered a filter row, a column header, and
+  "1–22 of 22", with no rows to click. Below **600 px of window height** the explorer now steps
+  aside while the inspector is open, exactly as it already did below 760 px of width; the
+  inspector — the thing that was just asked for — keeps the space, and the table returns when it
+  closes.
+
+**Remaining, accepted:** at 1093 × 614 the open explorer shows two rows before its own scrollbar.
+It is usable and it no longer clips, but a shorter window cannot give the table more without
+taking the space from the inspector.
+
+**Not verified:** Windows itself at 125 %/150 % (the viewports were emulated at those CSS sizes in
+Chromium, not on a scaled WebView2), and the actual laptop's DPI behaviour.

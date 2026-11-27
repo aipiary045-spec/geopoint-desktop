@@ -2586,3 +2586,28 @@ width equals viewport; active tab scrolls 0 px at the three larger sizes and 294
 88 tests pass. Screenshots: `final-1366.png`, `final-1024.png`, `final-800.png`, `final-384.png`.
 
 **Not verified:** the Tauri window, and real use by the intended user rather than by measurement.
+
+### 2026-11-27 (recalibrated + scaled) — comfortable, not large print; 125 % and 150 % Windows
+
+The owner corrected the brief: the user has less experience with this kind of software, not poor
+eyesight. The type scale went back down to a comfortable middle, keeping everything that was about
+understanding rather than seeing.
+
+**Changed (`src/styles.css`):**
+
+* Type back to body 14 px, labels and table rows 13, hints 12.5, floor 11.5; controls ~36 px;
+  radius thumb 16 px; checkbox 16 px; chip 37 px; panel 332 px. The single centre disclosure, the
+  plain wording, the zoom buttons and the radius "m" stay.
+* Narrow-layout breakpoint 820 → **1020 px**: the wider chip and the expanded attribution cannot
+  share the bottom of a 578 px map, which is what a 910 px window is at 150 % scaling.
+* New `@media (max-height: 600px)`: the explorer steps aside while the inspector is open, because
+  two bands in a 430 px map left the table with a header, a footer and no rows.
+
+**Verified** at 1093 × 614 (1366 × 768 at 125 %) and 910 × 512 (at 150 %), explorer open and a row
+clicked: page width and height equal the viewport at both, Export KMZ fully visible at both, no
+overlapping panels. At 512 the inspector now fits its content entirely (300 px for 279 of
+content). At 614 the table shows two rows before scrolling. Build clean, 88 tests pass.
+Screenshots: `scale2-1093.png`, `scale2-910.png`.
+
+**Not verified:** real Windows scaling (viewports emulated at those CSS sizes in Chromium), and the
+laptop itself.
