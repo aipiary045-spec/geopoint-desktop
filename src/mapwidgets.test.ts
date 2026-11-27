@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CLICK_SLOP_PX,
   graticuleStep,
   handleHitBox,
   isClick,
@@ -63,9 +64,15 @@ describe("isClick", () => {
     expect(isClick({ x: 10, y: 10 }, { x: 12, y: 11 })).toBe(true);
   });
 
+  it("forgives the drift of a trackpad click, which used to be read as a pan", () => {
+    expect(CLICK_SLOP_PX).toBeGreaterThan(4);
+    // 7.2 px away: more than the old 4 px slop, still a click.
+    expect(isClick({ x: 10, y: 10 }, { x: 16, y: 14 })).toBe(true);
+  });
+
   it("counts a press that moved as a pan, so no corner is left behind", () => {
     expect(isClick({ x: 10, y: 10 }, { x: 40, y: 10 })).toBe(false);
-    expect(isClick({ x: 10, y: 10 }, { x: 13, y: 13 })).toBe(false);
+    expect(isClick({ x: 10, y: 10 }, { x: 22, y: 18 })).toBe(false);
   });
 
   it("takes a slop for the hand that shakes", () => {

@@ -758,9 +758,11 @@ can't move around on the map using click hold drag".
 **Decision.** The map keeps its drag in every mode.
 
 * **Left drag pans**, exactly as in radius mode. `dragPan` is never disabled for the mode.
-* **A click adds a corner.** A press that stays inside `CLICK_SLOP_PX` (4 px, `isClick` in
+* **A click adds a corner.** A press that stays inside `CLICK_SLOP_PX` (8 px, `isClick` in
   `src/mapwidgets.ts`) is a click, which is the backstop for a click that arrives with no drag behind
-  it: MapLibre suppresses the click after a pan, and the slop covers the cases where it does not.
+  it: MapLibre suppresses the click after a pan, and the slop covers the cases where it does not. The
+  map's own `clickTolerance` is the same number, so the press is judged by one threshold on both
+  sides of the gesture.
 * **Tracing is armed, not held.** A **Trace with drag** button in the draw panel arms the pen for one
   outline: the next drag traces (sampling every 6 px, capped at 2 000 points), then the drag goes back
   to the map by itself, so the mode cannot be left unpannable. Shift+drag still traces without the
@@ -773,8 +775,8 @@ can't move around on the map using click hold drag".
 
 **Consequences.** Panning works in draw mode, including touch panning, which the mode used to disable
 as well. What gets worse: tracing is two gestures — arm, then drag — unless Shift is held, and
-Shift+drag no longer box-zooms. A click inside the "Offline grid" note in the map's top-left corner is
-still swallowed by that overlay — pre-existing, and unchanged here.
+Shift+drag no longer box-zooms. A click inside the "Offline grid" note in the map's top-left corner
+used to be swallowed by that overlay; the notes are click-through now (see the tolerance addendum).
 
 **Trackpad addendum.** The gesture above assumes Shift can be held while dragging with the same hand,
 which is the wrong assumption on the laptop this runs on: a trackpad drag is often a tap-drag, and a
@@ -785,6 +787,16 @@ the press that grabs a handle and the hover that changes the cursor. The square 
 (`queryRenderedFeatures` takes a box), and its corners reach 12.7 px from the pointer, which is as far
 as a trackpad should have to aim. Two-finger scrolling still zooms and pinch still zooms through
 MapLibre's `scrollZoom`; that is the convention every web map uses, so it was left alone.
+
+**Tolerance addendum.** 4 px is a mouse number. A trackpad click is a finger settling on the key with
+a button underneath it, so the pointer drifts several pixels between press and release, and those
+clicks were being read as pans — the map nudged and nothing was placed. `CLICK_SLOP_PX` is now 8 px,
+and `clickTolerance: CLICK_SLOP_PX` is passed to `new maplibregl.Map`: MapLibre's default of 3 px
+otherwise started panning on the same drift, so raising only the click test would have placed a
+corner *and* moved the map under it. One number, both sides. Also fixed here: the `.map-notes` stack
+in the map's top-left is a column of `<p>`s that no one can click for anything, and it sat over that
+corner swallowing map clicks; `pointer-events: none` on `.map-notes` lets them through, so the
+corner is ordinary map again.
 
 **Alternatives rejected.** Separate Pan and Add-corner tools (a mode for something every map already
 does); right-drag to pan (unfamiliar, and MapLibre already rotates on it); tracing only while a second

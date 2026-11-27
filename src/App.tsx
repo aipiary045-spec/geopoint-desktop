@@ -56,6 +56,7 @@ import {
 } from "./api";
 import { formatCoordinates, parseCoordinates } from "./coords";
 import {
+  CLICK_SLOP_PX,
   graticuleStep,
   handleHitBox,
   isClick,
@@ -358,6 +359,11 @@ export default function App() {
       // Shift+drag traces the drawn outline, so MapLibre's Shift+drag box zoom
       // would sit on the same gesture. Nothing here needs a box zoom.
       boxZoom: false,
+      // A trackpad click drifts a few pixels, and MapLibre's 3 px default turns
+      // that into a pan, which moves the map out from under the corner the click
+      // was meant to place. The map's tolerance matches the click test, so the
+      // same press is a click on both sides of the gesture.
+      clickTolerance: CLICK_SLOP_PX,
       style: {
         version: 8,
         sources: {

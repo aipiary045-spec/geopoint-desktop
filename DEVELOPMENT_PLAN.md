@@ -2385,3 +2385,31 @@ cases).
 **Not verified:** a physical trackpad (the automation is synthetic mouse input), the Tauri window,
 Windows. Two-finger scroll still zooms rather than pans — MapLibre's default and the web-map
 convention, deliberately unchanged.
+
+### 2026-11-27 (tolerance) — a trackpad click is a click, and the notes stop eating them
+
+* **A careful trackpad click was landing as a pan.** The press-to-release slop was 4 px, a mouse
+  number; a finger settling on the trackpad button drifts more than that, so the gesture was read as
+  a drag: the map nudged and no corner appeared. `CLICK_SLOP_PX` is 8 px now. MapLibre had the same
+  problem from the other side — its own `clickTolerance` default is 3 px, below which a press starts
+  panning — so the map is constructed with `clickTolerance: CLICK_SLOP_PX`, one threshold for both
+  tests. Raised on one side only, a shaky click would place a corner and move the map under it.
+* **The "Offline grid" note swallowed map clicks.** `.map-notes` is a column of static paragraphs in
+  the map's top-left, and it sat over the map's own canvas: a click there hit the note, not the map.
+  `pointer-events: none` on `.map-notes` makes the whole note stack click-through; nothing in it is
+  a control, and each note still shows and still selects as text.
+
+**Verified in the cloud browser** (384×745, dev server, draw mode): the note's box measured
+225×33 px at 12, 69 and computed `pointer-events: none` on both the note and its container; a click
+inside that box took the corner count 0 → 1, where the same click used to be swallowed. A press at
+(120, 200) with a 5.8 px drift before release took the count 1 → 2 with the coordinate under a fixed
+screen point unmoved (53.378881, -1.458634 before and after), so the drift neither panned the map nor
+lost the corner. A 120×30 px drag starting well clear of both handles still panned — that coordinate
+moved to 53.385818, -1.412117 — with the corner count unchanged at 2, so panning is not what the
+wider tolerance took away. No console errors. `npm run build` clean, `npx vitest run` **88 passed**
+(1 new `isClick` case, and the pan case moved from a 3 px to a 14 px drift now that 4 px is inside
+the slop).
+
+**Not verified:** a physical trackpad, the Tauri window, Windows. The 8 px figure is a judgement
+about finger drift, not a measurement of it; if it still feels wrong on the laptop, it is one
+constant in `src/mapwidgets.ts`, shared by the map through `clickTolerance`.

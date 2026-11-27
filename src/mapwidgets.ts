@@ -10,8 +10,14 @@
 /**
  * Screen-space slop for a press: inside it the pointer never really moved, so
  * the gesture was a click rather than a drag.
+ *
+ * 8 px, not the 4 px a mouse needs. A trackpad click arrives with a pixel or
+ * two of drift from the finger settling on the key, and 4 was tight enough that
+ * a careful click could be read as a pan. The map is given the same number as
+ * its `clickTolerance`, so a press inside the slop never starts a pan either:
+ * the drag is neither consumed nor nudged.
  */
-export const CLICK_SLOP_PX = 4;
+export const CLICK_SLOP_PX = 8;
 
 /**
  * Half-width of the square used to hit-test a corner handle, in screen px.
