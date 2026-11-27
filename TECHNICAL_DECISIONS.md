@@ -859,3 +859,61 @@ the information architecture and leave the palette (leaves the offline map a voi
 
 **Not verified.** A physical trackpad, the Tauri window on Windows, real OSM raster tiles under this
 palette, and how the sheet reads on a low-brightness laptop screen outdoors.
+
+## ADR-027 — Street is the default base map, satellite is optional, and neither is OSM's tile server
+
+**Status.** Accepted (2026-11-27). Changes the default recorded with the offline-first basemap in
+`PROJECT_ARCHITECTURE.md` and the CSP in `src-tauri/tauri.conf.json`.
+
+**Context.** The app shipped with the offline lat/lon grid as its default, chosen so a normal run made
+no network requests. It made the map the weakest part of the window: no roads, no places, no context,
+and after ADR-026 that pale grid sat next to paper-coloured chrome and read as empty paper. Reported
+as "the map is hard to read right now", with a request for street by default and satellite as an
+option.
+
+**Decision.** Three base maps, chosen in Setup, and none of them served by `tile.openstreetmap.org`.
+
+* **Street (default).** OpenFreeMap's Liberty style: vector tiles from OpenStreetMap data, no API key,
+  no request limit, commercial use allowed, and road casing plus labels that OSM's raw raster
+  simply does not have. The OSM Foundation's tile server is donated capacity whose usage policy
+  requires an application to identify itself with a `User-Agent` and to send a `Referer`; a Tauri
+  webview can do neither reliably, so continuing to point at it was the wrong side of that policy.
+* **Satellite.** The Sentinel-2 cloudless mosaic served by EOX, about 10 m per pixel, keyless and
+  global. It is **CC BY-NC-SA 4.0: free for non-commercial use, not for shipping commercially**, and
+  that is written in the panel's own hint and in the collar, not just here. A licence that covers
+  commercial distribution needs an API key: Stadia's Alidade Satellite or MapTiler. Swapping to one
+  is a single URL constant plus its host in the CSP.
+* **Offline.** The graticule, unchanged, and still the base map with no requests at all.
+
+**How a base map is applied.** A base map here is a whole style, not a layer: `map.setStyle` replaces
+it and takes every source and layer with it. So the overlays moved from a one-shot `load` handler to
+`style.load` (`addOverlays`, guarded by `getSource`), the graticule source is re-added and refilled on
+every style, and a `styleEpoch` counter re-applies the feature, area and handle data from the state
+that did not change. Without that counter a switch back to street would have shown a clean map with
+the count still reading 14 — the data layers would simply be gone.
+
+**Readability.** A street map and imagery are busy, and the paper palette's thin green line vanished
+into a park or a green field. Every overlay stroke is now drawn twice: a paper casing (`#f6f7f3`) and
+the ink on top of it (`#101a16` for features, `#b02063` for the area). The casing is what the line is
+read against, so the ink no longer depends on what happens to be underneath it. The area wash dropped
+to 7 %, because at 10 % a 2 km circle fogged every label it covered.
+
+**Consequences.** The default now makes network requests, which reverses the earlier "a normal run
+makes none" property: with no connection the tiles fail silently and the map is paper until the user
+switches to Offline, while import, drawing, preview and export are unaffected. The CSP allows exactly
+two remote hosts (`tiles.openfreemap.org`, `tiles.maps.eox.at`) and no longer `tile.openstreetmap.org`.
+Sentinel-2 tiles are overzoomed past z14, and the mosaic is a seasonal composite: it is a locator, not
+survey evidence. Satellite imagery is not written into any export — the KMZ still carries the KML
+source and the drawn geometry, so nothing here changes what an export contains.
+
+**Alternatives rejected.** Esri World Imagery (its terms are the Esri Master Licence, it is not
+intended for third-party tiles, and Esri explicitly rules the service out for offline export);
+Stadia and MapTiler now (excellent, but each needs a key and a paid plan before it can be shipped,
+and this app has no key store yet); Protomaps (a street basemap only, and its hosted API needs a key —
+although a self-hosted PMTiles file is the natural endgame for a truly offline vector map); CARTO
+basemaps (key required since they moved behind it); keeping OSM raster and adding a satellite layer
+(solves the view, keeps the policy problem).
+
+**Not verified.** Tauri's WebView2 honouring this CSP against both hosts (checked in a Chromium
+preview only), the licence position for any future commercial distribution, and imagery currency —
+the 2024 mosaic is current at the time of writing, not necessarily where the user is looking.

@@ -2452,3 +2452,40 @@ the corner count are two paragraphs, and the empty count renders as a muted rule
 palette, and legibility on a dimmed laptop outdoors. Screenshots: `artifacts/ui-sheet-final2.png`
 (Area), `ui-sheet-library.png`, `ui-sheet-draw3.png`, `ui-sheet-narrow3.png`; the previous look is
 `ui-desktop-before.png`.
+
+### 2026-11-27 (basemaps) — street by default, satellite as an option, OSM's tile server dropped
+
+**Changed** (`src/App.tsx`, `src/styles.css`, `src-tauri/tauri.conf.json`):
+
+* **Street is the default base map**, drawn from **OpenFreeMap's** Liberty style: vector tiles, no key,
+  no request limit, commercial use allowed, with the road casing and labels that raw OSM raster has
+  not got. `tile.openstreetmap.org` is no longer referenced anywhere, and is gone from the CSP — its
+  usage policy wants a `User-Agent` and `Referer` that a webview cannot set.
+* **Satellite** is the Sentinel-2 cloudless mosaic from EOX (~10 m/px, keyless, `maxzoom` 14). Its
+  licence is CC BY-NC-SA 4.0, so the panel's own hint says "free for non-commercial use" and the
+  collar credits EOX. A commercial licence needs an API key (Stadia/MapTiler): one URL plus one CSP
+  host to swap.
+* **Offline grid** stays as the third option, unchanged, and still makes no requests.
+* **A base map is a style, not a layer** here, so `setStyle` replaces it and takes the overlays with
+  it: `addOverlays` now runs on every `style.load` (guarded by `getSource`), the graticule is re-added
+  and refilled per style, and a `styleEpoch` counter re-applies the feature/area/handle data from
+  state that has not changed. Without it, switching back to street left a clean map with the count
+  still reading 14.
+* **Readability.** Every overlay stroke is a paper casing under ink: features `#101a16` at 1.7 px over
+  a 3 px `#f6f7f3` casing, the area ring `#b02063` at 2 px over a 4.5 px casing. The area wash went
+  from 10 % to 7 % because a 2 km circle at 10 % fogged every label under it. Feature fills stay
+  green at 20 %, and the sheet key shows a green wash with an ink border.
+* **CSP** now allows exactly `https://tiles.openfreemap.org` and `https://tiles.maps.eox.at` in
+  `img-src` and `connect-src`.
+
+**Verified** in the cloud browser (1366×768, dev server): street renders with labels, land use and
+road casing at 1 km and 5 km scale; the collar reads "OpenFreeMap · OpenStreetMap data"; Satellite
+switches in ~6 s, imagery renders and the collar reads "Sentinel-2 imagery · EOX"; Offline shows the
+graticule on paper; switching Satellite → Offline → Street leaves the feature layers, the 2 km area
+ring and the handles drawn, with the count still 14 — the style swap does not lose the data layers.
+No console errors across the three switches. `npm run build` clean, `npx vitest run` **88 passed**.
+Screenshots: `bm-street-2.png`, `bm-sat-2.png`, `bm-offline.png`.
+
+**Not verified:** Tauri WebView2 against the new CSP (the preview is Chromium, not the Tauri shell),
+Windows, a commercial licence for Sentinel-2, imagery currency where the user actually looks, and
+whether 10 m imagery is detailed enough at the zoom a 200 m radius needs.

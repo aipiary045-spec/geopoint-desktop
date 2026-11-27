@@ -77,7 +77,58 @@ import {
 } from "./units";
 
 type Mode = "circle" | "draw";
-type Basemap = "street" | "offline";
+type Basemap = "street" | "satellite" | "offline";
+
+/**
+ * Where the base maps come from.
+ *
+ * **Street** is OpenFreeMap's Liberty style: vector tiles, no key, no request
+ * limit, commercial use allowed, and its road casing and labels are what make a
+ * street map readable at all. It replaces the raw `tile.openstreetmap.org`
+ * raster this app used to draw: that server is donated capacity, and its usage
+ * policy asks applications to identify themselves with a User-Agent, which a
+ * webview cannot set.
+ *
+ * **Satellite** is the Sentinel-2 cloudless mosaic from EOX: keyless, global,
+ * about 10 m per pixel. It is licensed CC BY-NC-SA 4.0, so it is free for
+ * non-commercial use and needs a paid licence to ship commercially. A provider
+ * that covers commercial use (Stadia's Alidade Satellite, MapTiler) costs an API
+ * key and a paid plan; that swap is this one URL, plus the host in the Tauri CSP.
+ */
+const STREET_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+
+const SATELLITE_ATTRIBUTION =
+  "Sentinel-2 cloudless by EOX IT Services GmbH (contains modified Copernicus Sentinel data)";
+
+const SATELLITE_STYLE: maplibregl.StyleSpecification = {
+  version: 8,
+  sources: {
+    imagery: {
+      type: "raster",
+      // WMTS RESTful path is {TileMatrix}/{TileRow}/{TileCol}, i.e. {z}/{y}/{x}.
+      tiles: [
+        "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg",
+      ],
+      tileSize: 256,
+      maxzoom: 14,
+      attribution: SATELLITE_ATTRIBUTION,
+    },
+  },
+  layers: [{ id: "imagery", type: "raster", source: "imagery" }],
+};
+
+/** Paper, and nothing else: the graticule is drawn as an overlay. */
+const OFFLINE_STYLE: maplibregl.StyleSpecification = {
+  version: 8,
+  sources: {},
+  layers: [{ id: "bg", type: "background", paint: { "background-color": "#eceee9" } }],
+};
+
+function styleFor(basemap: Basemap): maplibregl.StyleSpecification | string {
+  if (basemap === "street") return STREET_STYLE;
+  if (basemap === "satellite") return SATELLITE_STYLE;
+  return OFFLINE_STYLE;
+}
 
 /**
  * Rows per explorer page: enough to browse, small enough to send in one go.
@@ -243,6 +294,9 @@ export default function App() {
   const scaleLabel = useRef<HTMLSpanElement | null>(null);
   const cursorCoords = useRef<HTMLSpanElement | null>(null);
   const gridStep = useRef(graticuleStep(6));
+  // Read by `style.load`, which is not re-created when the base map changes.
+  const basemapRef = useRef<Basemap>("street");
+  const appliedStyle = useRef<Basemap | null>(null);
 
   // Two panes. The panel was nine sections in one 340 px column: a scroll
   // strip where the job (shape an area, write it) sat between datasets and a
@@ -295,7 +349,14 @@ export default function App() {
   const [areaName, setAreaName] = useState("");
   // The offline grid is the default so a normal run makes no network requests.
   // Street tiles are opt-in and everything else works without a connection.
-  const [basemap, setBasemap] = useState<Basemap>("offline");
+  // Street by default: a map with no roads on it is not a map. The offline grid
+  // is still one click away and still the fallback when there is no connection.
+  const [basemap, setBasemap] = useState<Basemap>("street");
+  // Bumped whenever a style finishes loading, so the data layers are refilled
+  // after a base-map switch has thrown them away with the old style.
+  const [styleEpoch, setStyleEpoch] = useState(0);
+  // Read inside map callbacks, which are created once.
+  basemapRef.current = basemap;
   // Display units only: the index keeps square metres and metres, so changing
   // these rewrites no measurement and no saved area.
   const [lengthUnit, setLengthUnit] = useState<LengthUnit>("km");
@@ -321,6 +382,108 @@ export default function App() {
     if (source && "setData" in source) {
       (source as maplibregl.GeoJSONSource).setData(data as never);
     }
+  }, []);
+
+  /**
+   * The data layers, added to whatever style is showing.
+   *
+   * A base-map switch replaces the style, and that takes every source and layer
+   * with it, so this runs on every `style.load` rather than once at start-up.
+   *
+   * Every stroke gets a paper casing underneath. The ink below it changes with
+   * the base map — a 1 px green line disappears into a park on street tiles and
+   * a magenta ring disappearing into red roofs on imagery is exactly the "hard
+   * to read" problem — so the casing, not the base map, is what the line is read
+   * against.
+   */
+  const addOverlays = useCallback((m: maplibregl.Map) => {
+    if (m.getSource("grid")) return;
+
+    m.addSource("grid", { type: "geojson", data: empty() as never });
+    m.addLayer({
+      id: "grid",
+      type: "line",
+      source: "grid",
+      layout: { visibility: "none" },
+      paint: { "line-color": "#8b958d", "line-width": 1, "line-opacity": 0.55 },
+    });
+
+    m.addSource("features", { type: "geojson", data: empty() as never });
+    m.addLayer({
+      id: "features-fill",
+      type: "fill",
+      source: "features",
+      filter: ["==", ["geometry-type"], "Polygon"],
+      paint: { "fill-color": "#1f7a57", "fill-opacity": 0.2 },
+    });
+    m.addLayer({
+      id: "features-casing",
+      type: "line",
+      source: "features",
+      filter: ["in", ["geometry-type"], ["literal", ["LineString", "Polygon"]]],
+      // Just wide enough to separate the ink from the base map: much wider and
+      // the casing reads as a white outline with a thin line inside it.
+      paint: { "line-color": "#f6f7f3", "line-width": 3, "line-opacity": 0.85 },
+    });
+    m.addLayer({
+      id: "features-line",
+      type: "line",
+      source: "features",
+      filter: ["in", ["geometry-type"], ["literal", ["LineString", "Polygon"]]],
+      paint: { "line-color": "#101a16", "line-width": 1.7, "line-opacity": 0.95 },
+    });
+    m.addLayer({
+      id: "features-points",
+      type: "circle",
+      source: "features",
+      filter: ["==", ["geometry-type"], "Point"],
+      paint: {
+        "circle-radius": 3.5,
+        "circle-color": "#101a16",
+        "circle-opacity": 0.95,
+        "circle-stroke-width": 1.5,
+        "circle-stroke-color": "#f6f7f3",
+      },
+    });
+
+    m.addSource("area", { type: "geojson", data: empty() as never });
+    m.addLayer({
+      id: "area-fill",
+      type: "fill",
+      source: "area",
+      // 7 %: enough to say "inside" on imagery, light enough that the street
+      // map underneath is still a street map. It was fogging every label.
+      paint: { "fill-color": "#b02063", "fill-opacity": 0.07 },
+    });
+    m.addLayer({
+      id: "area-casing",
+      type: "line",
+      source: "area",
+      paint: { "line-color": "#f6f7f3", "line-width": 4.5, "line-opacity": 0.85 },
+    });
+    m.addLayer({
+      id: "area-line",
+      type: "line",
+      source: "area",
+      // Solid, not dashed: a traced ring has many short segments and MapLibre
+      // draws a dash per segment, which turns the outline into chevrons.
+      paint: { "line-color": "#b02063", "line-width": 2, "line-opacity": 0.95 },
+    });
+
+    m.addSource("vertices", { type: "geojson", data: empty() as never });
+    m.addLayer({
+      id: "vertices",
+      type: "circle",
+      source: "vertices",
+      paint: {
+        // 11 px across: big enough to aim at from a trackpad, still small
+        // next to the ~24 handles a traced ring keeps.
+        "circle-radius": 5.5,
+        "circle-color": "#f6f7f3",
+        "circle-stroke-width": 2,
+        "circle-stroke-color": "#b02063",
+      },
+    });
   }, []);
 
   const loadShapes = useCallback(async () => {
@@ -368,34 +531,12 @@ export default function App() {
       // was meant to place. The map's tolerance matches the click test, so the
       // same press is a click on both sides of the gesture.
       clickTolerance: CLICK_SLOP_PX,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: "raster",
-            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-            tileSize: 256,
-            attribution: "© OpenStreetMap contributors",
-          },
-          // Filled on load and on every zoom by the chrome handler below.
-          grid: { type: "geojson", data: empty() as never },
-        },
-        layers: [
-          { id: "bg", type: "background", paint: { "background-color": "#eceee9" } },
-          // Hidden in the style itself so nothing is fetched before the
-          // visibility effect runs; MapLibre only loads tiles for visible layers.
-          { id: "osm", type: "raster", source: "osm", layout: { visibility: "none" } },
-          {
-            id: "grid",
-            type: "line",
-            source: "grid",
-            layout: { visibility: "none" },
-            paint: { "line-color": "#c3cbc0", "line-width": 1 },
-          },
-        ],
-      },
+      // A base map is a whole style here, so the first one comes from the same
+      // place every switch does.
+      style: styleFor(basemapRef.current),
     });
     map.current = m;
+    appliedStyle.current = basemapRef.current;
 
     // The canvas is the map's keyboard surface. MapLibre already pans with the
     // arrow keys and zooms with +/- once it has focus; it just had no name and
@@ -407,71 +548,20 @@ export default function App() {
       "Area map. Use the arrow keys to pan and plus or minus to zoom.",
     );
 
-    m.on("load", () => {
-      m.addSource("features", { type: "geojson", data: empty() as never });
-      m.addLayer({
-        id: "features-fill",
-        type: "fill",
-        source: "features",
-        filter: ["==", ["geometry-type"], "Polygon"],
-        paint: { "fill-color": "#1f7a57", "fill-opacity": 0.16 },
-      });
-      m.addLayer({
-        id: "features-line",
-        type: "line",
-        source: "features",
-        filter: ["in", ["geometry-type"], ["literal", ["LineString", "Polygon"]]],
-        paint: { "line-color": "#14513b", "line-width": 1.2, "line-opacity": 0.95 },
-      });
-      m.addLayer({
-        id: "features-points",
-        type: "circle",
-        source: "features",
-        filter: ["==", ["geometry-type"], "Point"],
-        paint: {
-          "circle-radius": 3.5,
-          "circle-color": "#14513b",
-          "circle-opacity": 0.95,
-          "circle-stroke-width": 1,
-          "circle-stroke-color": "#eceee9",
-        },
-      });
-
-      m.addSource("vertices", { type: "geojson", data: empty() as never });
-      m.addLayer({
-        id: "vertices",
-        type: "circle",
-        source: "vertices",
-        paint: {
-          // 11 px across: big enough to aim at from a trackpad, still small
-          // next to the ~24 handles a traced ring keeps.
-          "circle-radius": 5.5,
-          "circle-color": "#f6f7f3",
-          "circle-stroke-width": 2,
-          "circle-stroke-color": "#b02063",
-        },
-      });
-
-      m.addSource("area", { type: "geojson", data: empty() as never });
-      m.addLayer({
-        id: "area-fill",
-        type: "fill",
-        source: "area",
-        // A light wash only: on paper a 10 % tint over a 2 km circle turned the
-        // map pink and muddied every feature under it. The 2 px outline does
-        // the work; the fill just says which side of the line you are on.
-        paint: { "fill-color": "#b02063", "fill-opacity": 0.06 },
-      });
-      m.addLayer({
-        id: "area-line",
-        type: "line",
-        source: "area",
-        // Solid, not dashed: a traced ring has many short segments and MapLibre
-        // draws a dash per segment, which turns the outline into chevrons.
-        paint: { "line-color": "#b02063", "line-width": 2, "line-opacity": 0.9 },
-      });
-      void loadShapes();
+    // Every style load, including the first and every base-map switch: the
+    // sources a style owns went with the style that owned them.
+    m.on("style.load", () => {
+      addOverlays(m);
+      const step = graticuleStep(m.getZoom());
+      gridStep.current = step;
+      (m.getSource("grid") as maplibregl.GeoJSONSource | undefined)?.setData(
+        graticule(m.getBounds(), step) as never,
+      );
+      if (basemapRef.current === "offline") {
+        m.setLayoutProperty("grid", "visibility", "visible");
+      }
       setMapReady(true);
+      setStyleEpoch((n) => n + 1);
     });
 
     // Survey chrome: a scale bar, the pointer's position and a graticule that
@@ -634,13 +724,21 @@ export default function App() {
     if (mode !== "draw") m.getCanvas().style.cursor = "";
   }, [mode, mapReady]);
 
-  // Switching base maps only toggles two layers, so the data, the drawn area
-  // and the selection all survive the switch.
+  // A base map here is a whole style, not a layer on top of one: switching
+  // replaces the style, and with it every source and layer we added. That is
+  // why the overlays are re-added on `style.load` and the data is re-applied
+  // from `styleEpoch` rather than from the state that has not changed.
   useEffect(() => {
     const m = map.current;
     if (!m || !mapReady) return;
-    m.setLayoutProperty("osm", "visibility", basemap === "street" ? "visible" : "none");
-    m.setLayoutProperty("grid", "visibility", basemap === "offline" ? "visible" : "none");
+    if (appliedStyle.current !== basemap) {
+      appliedStyle.current = basemap;
+      m.setStyle(styleFor(basemap));
+    }
+    // The grid is ours in every style; only the offline base map shows it.
+    if (m.getLayer("grid")) {
+      m.setLayoutProperty("grid", "visibility", basemap === "offline" ? "visible" : "none");
+    }
   }, [basemap, mapReady]);
 
   // Corner handles, so a placed point can be picked up and moved.
@@ -667,7 +765,7 @@ export default function App() {
             )
           : [],
     });
-  }, [ring, mode, mapReady, setSource]);
+  }, [ring, mode, mapReady, styleEpoch, setSource]);
 
   // The selection outline follows the fields, the slider and the drawn ring.
   useEffect(() => {
@@ -689,7 +787,14 @@ export default function App() {
             ],
           };
     setSource("area", shape ?? empty());
-  }, [mode, ring, center, radius, mapReady, setSource]);
+  }, [mode, ring, center, radius, mapReady, styleEpoch, setSource]);
+
+  // Features belong to the style that holds their layer, so a base-map switch
+  // has to ask for them again.
+  useEffect(() => {
+    if (!mapReady) return;
+    void loadShapes();
+  }, [styleEpoch, mapReady, loadShapes]);
 
   useEffect(() => {
     if (selected === null) return;
@@ -765,7 +870,9 @@ export default function App() {
         if (s.mode === "circle" || s.mode === "draw") setMode(s.mode);
         if (s.ring.length >= 3) setRing(s.ring);
         setClip(s.clip);
-        if (s.basemap === "street" || s.basemap === "offline") setBasemap(s.basemap);
+        if (s.basemap === "street" || s.basemap === "satellite" || s.basemap === "offline") {
+          setBasemap(s.basemap);
+        }
         if (isLengthUnit(s.length_unit)) setLengthUnit(s.length_unit);
         if (isAreaUnit(s.area_unit)) setAreaUnit(s.area_unit);
         if (s.dataset_id !== null) setSelected(s.dataset_id);
@@ -1829,24 +1936,32 @@ export default function App() {
 
         <section>
           <h2>Base map</h2>
-          <div className="segmented">
+          <div className="segmented three">
             <button
               className={basemap === "street" ? "seg on" : "seg"}
               onClick={() => setBasemap("street")}
             >
-              Street map
+              Street
+            </button>
+            <button
+              className={basemap === "satellite" ? "seg on" : "seg"}
+              onClick={() => setBasemap("satellite")}
+            >
+              Satellite
             </button>
             <button
               className={basemap === "offline" ? "seg on" : "seg"}
               onClick={() => setBasemap("offline")}
             >
-              Offline grid
+              Offline
             </button>
           </div>
           <p className="hint">
             {basemap === "street"
-              ? "Tiles come from OpenStreetMap, so this view needs a connection. Switch back to the offline grid to stay local."
-              : "A plain lat/lon grid and no requests. The app needs no internet: import, drawing, preview and export all run on this computer."}
+              ? "Roads, land use and labels from OpenFreeMap, drawn from OpenStreetMap data. Needs a connection."
+              : basemap === "satellite"
+                ? "Sentinel-2 cloudless imagery, about 10 m per pixel, by EOX. CC BY-NC-SA 4.0 — free for non-commercial use. Needs a connection."
+                : "A plain latitude/longitude grid and no requests. Import, drawing, preview and export all run on this computer."}
           </p>
         </section>
 
@@ -2355,7 +2470,11 @@ export default function App() {
             </span>
           )}
           <span className="collar-base">
-            {basemap === "offline" ? "Offline grid · no tiles" : "OpenStreetMap tiles"}
+            {basemap === "offline"
+              ? "Offline grid · no tiles"
+              : basemap === "satellite"
+                ? "Sentinel-2 imagery · EOX"
+                : "OpenFreeMap · OpenStreetMap data"}
           </span>
         </div>
       </main>
