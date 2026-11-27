@@ -1101,3 +1101,41 @@ cursor still turns to a pointer over features. `npm run build` clean, `npx vites
 
 **Not verified:** a real pipeline KMZ (the demo dataset is a fictional 14 features), the Tauri
 window, and how the heavier network looks where lines are dense — the demo has five.
+
+## ADR-030 — Every line says its name, or offers a dot
+
+**Context.** With ADR-029 a pipeline became visible, but still anonymous: a line could only be
+identified by pointing at it and opening the inspector, one at a time. For a KMZ that exists to be
+cut down to an area of pipe, that is the wrong way round — the map should say which line is which.
+
+**Decision.**
+
+* **One mark per line, at its middle.** A named line gets its name in a horizontal label sitting
+  just above the line; an unnamed line gets a hollow dot. The mark carries the line's id, so
+  clicking it opens the pipeline's own inspector rather than a marker's.
+* **Not text along the line.** `symbol-placement: "line"` was built first and looks right on a
+  gentle curve; on a pipeline made of doglegs the name runs at every angle and some of it comes out
+  upside down. A horizontal label at one place on the line is what a route map actually does, and it
+  is what someone with less computer experience can read at a glance.
+* **The mark is derived, never stored.** `lineMarks()` turns the loaded collection into one point per
+  LineString, and `setFeatureData` writes the features and the marks together so they cannot drift.
+* **Labels are map glyphs, not the UI fonts.** The street style already ships a glyphs URL; the
+  satellite and offline styles are built in this file, so they now carry the same OpenFreeMap
+  `{fontstack}/{range}.pbf` URL (the CSP already allows that host) and the layer asks for
+  `Noto Sans Regular`. On the offline base map this means labels need a connection, like the tiles
+  do; without one they simply do not draw.
+* **Labels are hit-testable.** `line-mid` and `line-name` joined the hover and click queries, so the
+  mark behaves like the pipe: pointer cursor, click opens the feature.
+
+**Consequences.** A dense field of pipes now has text in it; MapLibre's collision handling drops
+labels that do not fit, so the map thins them out rather than overprinting. Below zoom 10 the label
+layer is hidden, where the whole network is on screen and every label would collide.
+
+**Verified** at 1366 × 768 on the demo dataset: four named lines show horizontal labels at their
+midpoints ("Riverside trail", "High Tor ridge walk", "Moorland bridleway", "Low Fell circuit");
+clicking the "Riverside trail" label opens the inspector for that LineString (3.44 km). The dot path
+was verified by temporarily inverting the name test so named lines drew dots, then reverted.
+`npm run build` clean, `npx vitest run` **88 passed**.
+
+**Not verified:** a real KMZ whose pipelines have no name, how a dense label field looks (the demo
+has five lines), and glyph loading in the Tauri WebView2.

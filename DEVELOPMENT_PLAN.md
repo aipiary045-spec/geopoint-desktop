@@ -2637,3 +2637,27 @@ id). Build clean, 88 tests pass. Full view: `pipelines-final.png`.
 **Open question for the owner:** line features have no place marker or label on the map — a pipeline
 is only identifiable by pointing at it. Options and a recommendation are in the reply, not in code
 yet.
+
+### 2026-11-27 (line marks) — a pipeline says its name, or offers a dot
+
+Approved recommendation: labels for named pipelines, midpoint dot for unnamed ones. Text along the
+line was tried first and abandoned — on a dogleg pipeline the name runs at every angle and some of it
+upside down.
+
+**Changed (`src/App.tsx`):**
+
+* `lineMarks()` derives one point per LineString at its middle, carrying `{id, name}`;
+  `setFeatureData()` writes features and marks together.
+* New source `line-marks` with two layers: `line-name` (horizontal symbol, 12.5 px ink over a paper
+  halo, `minzoom 10`) for named lines, `line-mid` (hollow circle) for unnamed.
+* `GLYPHS` constant added to the satellite and offline styles so the label layer has fonts on every
+  base map (street already ships one).
+* `line-mid` and `line-name` added to the hover and click hit-tests.
+
+**Verified** at 1366 × 768: four labels render horizontally at the line midpoints; clicking
+"Riverside trail" opens its inspector (LineString, 3.44 km). Dot path verified by temporary inversion
+of the name test, then reverted. Build clean, 88 tests pass. Screenshots:
+`pipelines-name-marks.png`, `pipelines-name-marks-crop.png`, `label-click.png`.
+
+**Not verified:** unnamed pipelines in a real KMZ, dense label fields, glyph loading in the Tauri
+window.

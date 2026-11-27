@@ -104,8 +104,13 @@ const STREET_STYLE = "https://tiles.openfreemap.org/styles/positron";
 const SATELLITE_ATTRIBUTION =
   "Sentinel-2 cloudless by EOX IT Services GmbH (contains modified Copernicus Sentinel data)";
 
+/* Glyphs for the map's own text — the labels that run along a pipeline. The
+   street style carries this URL itself; the two styles built here have to. */
+const GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
+
 const SATELLITE_STYLE: maplibregl.StyleSpecification = {
   version: 8,
+  glyphs: GLYPHS,
   sources: {
     imagery: {
       type: "raster",
@@ -124,6 +129,7 @@ const SATELLITE_STYLE: maplibregl.StyleSpecification = {
 /** Paper, and nothing else: the graticule is drawn as an overlay. */
 const OFFLINE_STYLE: maplibregl.StyleSpecification = {
   version: 8,
+  glyphs: GLYPHS,
   sources: {},
   layers: [{ id: "bg", type: "background", paint: { "background-color": "#eceee9" } }],
 };
@@ -174,6 +180,38 @@ const BASEMAP_OPTIONS: { id: Basemap; label: string; hint: string }[] = [
 const EXPLORE_PAGE = 100;
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
+
+/**
+ * One mark at the middle of every line: a label if the line has a name, a hollow
+ * dot if it does not.
+ *
+ * Text laid along a pipeline (`symbol-placement: line`) follows every dogleg,
+ * and a zigzagging pipe has names running at every angle and some of them
+ * upside down. A horizontal label at one place on the line is what a route map
+ * actually does, and it gives an unnamed line somewhere to be clicked.
+ *
+ * The mark carries the line's id, so clicking it opens the pipeline's own
+ * inspector rather than a marker's.
+ */
+const lineMarks = (collection: FeatureCollection): FeatureCollection => {
+  const features: unknown[] = [];
+  for (const raw of collection.features) {
+    const feature = raw as {
+      properties?: Record<string, unknown>;
+      geometry?: { type?: string; coordinates?: unknown };
+    };
+    if (feature.geometry?.type !== "LineString") continue;
+    const coords = feature.geometry.coordinates as number[][] | undefined;
+    if (!coords || coords.length === 0) continue;
+    const name = typeof feature.properties?.name === "string" ? feature.properties.name.trim() : "";
+    features.push({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: coords[Math.floor(coords.length / 2)] },
+      properties: { id: feature.properties?.id ?? null, name },
+    });
+  }
+  return { type: "FeatureCollection", features };
+};
 
 /**
  * A lat/lon grid for the offline base map, generated only where it is seen.
@@ -415,6 +453,16 @@ export default function App() {
     }
   }, []);
 
+  // The features and the dots for unnamed lines travel together: the dots are
+  // derived from what was just loaded, so they cannot drift from it.
+  const setFeatureData = useCallback(
+    (collection: FeatureCollection) => {
+      setSource("features", collection);
+      setSource("line-marks", lineMarks(collection));
+    },
+    [setSource],
+  );
+
   /**
    * The data layers, added to whatever style is showing.
    *
@@ -516,6 +564,43 @@ export default function App() {
       },
     });
 
+    // One mark per line. A named line gets its name; an unnamed one gets a
+    // hollow dot, which reads as something to click rather than as a placemark.
+    m.addSource("line-marks", { type: "geojson", data: empty() as never });
+    m.addLayer({
+      id: "line-mid",
+      type: "circle",
+      source: "line-marks",
+      filter: ["==", ["get", "name"], ""],
+      paint: {
+        "circle-radius": 5,
+        "circle-color": "#f6f7f3",
+        "circle-stroke-width": 2,
+        "circle-stroke-color": "#101a16",
+      },
+    });
+    m.addLayer({
+      id: "line-name",
+      type: "symbol",
+      source: "line-marks",
+      filter: ["!=", ["get", "name"], ""],
+      // Below this the whole network is on screen and every label is a collision.
+      minzoom: 10,
+      layout: {
+        "text-field": ["coalesce", ["get", "name"], ""],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 12.5,
+        "text-anchor": "bottom",
+        "text-offset": [0, -0.6],
+        "text-padding": 6,
+      },
+      paint: {
+        "text-color": "#101a16",
+        "text-halo-color": "#f6f7f3",
+        "text-halo-width": 2,
+      },
+    });
+
     m.addSource("area", { type: "geojson", data: empty() as never });
     m.addLayer({
       id: "area-fill",
@@ -567,7 +652,7 @@ export default function App() {
         [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()],
         m.getZoom(),
       );
-      setSource("features", view.collection);
+      setFeatureData(view.collection);
       setViewInfo({
         matched: view.matched,
         returned: view.returned,
@@ -576,7 +661,7 @@ export default function App() {
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     }
-  }, [setSource]);
+  }, [setFeatureData]);
 
   const openFeature = useCallback(async (featureId: number) => {
     try {
@@ -739,7 +824,7 @@ export default function App() {
       if (e.originalEvent.buttons !== 0) return;
       if (!m.getLayer("features-fill")) return;
       const hit = m.queryRenderedFeatures(e.point, {
-        layers: ["features-points", "features-line", "features-edge"],
+        layers: ["features-points", "features-line", "features-edge", "line-mid", "line-name"],
       });
       m.getCanvas().style.cursor = hit.length > 0 ? "pointer" : "";
       const rawId = Number(hit[0]?.properties?.id);
@@ -786,7 +871,7 @@ export default function App() {
         return;
       }
       const hit = m.queryRenderedFeatures(e.point, {
-        layers: ["features-points", "features-line", "features-edge"],
+        layers: ["features-points", "features-line", "features-edge", "line-mid", "line-name"],
       });
       const id = Number(hit[0]?.properties?.id);
       if (hit.length > 0 && Number.isInteger(id)) {
@@ -1450,7 +1535,7 @@ export default function App() {
         setHits([]);
         setDetail(null);
         setViewInfo(null);
-        setSource("features", empty());
+        setFeatureData(empty());
       }
       await refreshDatasets();
       setStatus(
