@@ -2413,3 +2413,42 @@ the slop).
 **Not verified:** a physical trackpad, the Tauri window, Windows. The 8 px figure is a judgement
 about finger drift, not a measurement of it; if it still feels wrong on the laptop, it is one
 constant in `src/mapwidgets.ts`, shared by the map through `clickTolerance`.
+
+### 2026-11-27 (field sheet) — the window rebuilt as a survey sheet
+
+**Rebuilt** (`src/styles.css` rewritten, `src/App.tsx` panel and map chrome restructured):
+
+* **Palette.** Drafting paper `#eceee9` with ink `#161b1a`, and only two marks: mapping green
+  (`#14513b` line, `#1f7a57` at 16 % fill) for dataset features, boundary magenta `#b02063` for the
+  area being chosen. Ink is chrome and action; magenta is only the area, so the slider head is
+  magenta and every button is ink. A light 6 % magenta wash inside the ring instead of 10 %, which
+  had turned a 2 km circle pink.
+* **Type.** Barlow 400/500/600 for text, IBM Plex Mono for every figure — count, measurements,
+  coordinates, table columns, timestamps. Both bundled through `@fontsource` (2 new dependencies,
+  ~180 KB of woff2) because the app promises to work with no connection.
+* **The panel is two tabs.** **Area** (mode, address, coordinates, presets, radius, cut-geometry,
+  progress, last export) and **Library** (datasets, name search, saved areas, explorer, setup).
+  Import is one quiet button in the header, so the window has a single filled primary: **Export
+  KMZ…** in the map collar. Before: nine sections and 1 230 px of content in a 768 px window, with a
+  sticky export strip covering the panel's own last instruction.
+* **Collars.** The reading (count, land, road, geometry counts, sample names) sits above the map and
+  the scale, pointer position, truncation warning and base-map name below it. The floating notes
+  that used to occupy the map's top-left are gone, which also removes the last thing that could sit
+  over that corner of the canvas.
+* **The offline grid reads as drawing paper**: `#c3cbc0` graticule on paper rather than a near-black
+  field with a `#1b2836` grid. The default base map is now the designed state.
+* Explorer, inspector, toast (now the one inverted surface), progress bar, focus ring and the
+  slider (hairline track, 12 px magenta head) restyled to match; no behaviour changed.
+
+**Verified.** `npm run build` clean; `npx vitest run` **88 passed**. In the cloud browser at
+1366×768: panel 316 px, Area pane content 666 px in a 666 px pane (no scrolling), map canvas
+1050×691, bottom collar 26 px; the export button is the only filled control and sits at the top
+right of the collar; the key sits 22 px above the pane's foot. Contrast on paper: hint and labels
+5.44:1, figures 8.28:1, the count 14.91:1. At 384×745 the top collar wraps instead of clipping
+(button right edge 374 px in a 384 px window, no horizontal overflow). Draw mode: instructions and
+the corner count are two paragraphs, and the empty count renders as a muted rule. No console errors.
+
+**Not verified:** a physical trackpad, the Tauri window, Windows, real OSM raster tiles under this
+palette, and legibility on a dimmed laptop outdoors. Screenshots: `artifacts/ui-sheet-final2.png`
+(Area), `ui-sheet-library.png`, `ui-sheet-draw3.png`, `ui-sheet-narrow3.png`; the previous look is
+`ui-desktop-before.png`.

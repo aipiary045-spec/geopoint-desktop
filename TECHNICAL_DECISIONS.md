@@ -802,3 +802,60 @@ corner is ordinary map again.
 does); right-drag to pan (unfamiliar, and MapLibre already rotates on it); tracing only while a second
 button is held (same modifier cost, worse discoverability); pan on a middle drag (invisible on
 trackpads).
+
+## ADR-026 — The window is a survey sheet: two tabs, one accent, the reading in the collar
+
+**Status.** Accepted (2026-11-27). Supersedes the visual direction of the 2026-11-26 UI passes, not
+their behaviour: every gesture, request and export path recorded above still holds.
+
+**Context.** The UI worked and read badly. At the 1366×768 window this ships to, the panel held nine
+sections in one 340 px column — 1 230 px of content in a 768 px window — so datasets, the area
+controls, saved areas, the explorer and a setup disclosure were one scroll strip. A sticky export bar
+sat over the bottom of it and covered the panel's own last instruction. Two filled teal buttons
+("Import KMZ" at the top, "Export area as KMZ" at the bottom) competed for primary. Teal meant the
+primary action, the selected dataset, the active mode, the slider thumb, the focus ring and the
+dataset itself on the map; amber meant the area *and* a warning. Every object had the same 8 px radius
+and the same border. And the default base map — an offline grid — was a near-black field (#0b1017)
+with the graticule at #1b2836 and features at 18 % opacity, so the app's one distinctive property, no
+network needed, looked like nothing had loaded.
+
+**Decision.** A light "field sheet": the window is a map sheet with a printed collar and a margin.
+
+* **Palette.** Cool drafting paper `#eceee9`, sheet `#e4e7e0`, ink `#161b1a`, rules `#c9cfc5` and
+  `#a7b0a5`, and exactly two marks: mapping green `#14513b`/`#1f7a57` for dataset features and
+  boundary magenta `#b02063` for the area being chosen. **Ink is chrome and action; magenta is only
+  ever the area.** That is why the radius slider's track head is magenta while every button is ink.
+* **Type.** Bundled Barlow (400/500/600) for text and IBM Plex Mono for every figure: the count, the
+  measurements, coordinates, radii, table columns, timestamps. Numbers are what this tool is for, and
+  a tabular figure is what makes them scannable.
+* **Structure.** The panel is a header (wordmark, one quiet **Import**) and two tabs, **Area** and
+  **Library**. Area is the job: mode, address, coordinates, presets, radius, the cut-geometry option,
+  progress and the last export. Library is everything visited once: datasets, name search, saved
+  areas, the explorer and the setup disclosure. The map key sits at the foot of the Area tab.
+* **The collar.** The reading — count, land, road, geometry counts, sample names — and the one filled
+  button in the window (**Export KMZ…**) live in a bar above the map, and the scale, pointer position,
+  truncation warning and base-map name live in the bar below it. The number is in the sheet's margin,
+  where a paper map keeps its scale and grid letters, not in a strip that covers the controls.
+* **The map is drawing paper.** The offline grid is the default and now reads as one: paper ground,
+  a hairline graticule at `#c3cbc0`, green ink features, a 2 px magenta boundary and only a 6 % wash
+  inside it (10 % turned the map pink and muddied everything under it).
+* **Two families, not five radii.** `4px` for anything field-like, `6px` for the two floating
+  surfaces (inspector, explorer) and the primary button, `0` for printed rules and bars.
+
+**Consequences.** The panel no longer scrolls at 1366×768 (666 px of content in a 666 px pane), and
+there is one filled button instead of two. Nothing at the top-left of the map eats clicks any longer
+because the notes that did it are gone: the basemap name is in the bottom collar and the truncation
+notice is a readout, not an overlay. Costs: two new runtime dependencies (`@fontsource/barlow`,
+`@fontsource/ibm-plex-mono`) and about 180 KB of woff2 in the bundle, accepted because an app that
+promises to work with no connection cannot fetch fonts from a CDN; and a light window for a tool that
+used to be dark, which suits the OSM raster base map it can switch to and does not suit a dark desktop.
+Muted text was darkened to `#57625b` after measuring: the first pass sat at 4.68:1 on paper, which
+passes AA by a hair at 11 px, and is now 5.44:1.
+
+**Alternatives rejected.** Keep dark and rebuild it as a graphite instrument panel with a 56 px icon
+rail (still a shorter jump from what existed, and dark-on-teal was already refined twice); fix only
+the information architecture and leave the palette (leaves the offline map a void); systems fonts only
+(cheaper by 180 KB, and gives up the one thing that makes the sheet look drawn rather than templated).
+
+**Not verified.** A physical trackpad, the Tauri window on Windows, real OSM raster tiles under this
+palette, and how the sheet reads on a low-brightness laptop screen outdoors.

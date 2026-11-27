@@ -244,6 +244,10 @@ export default function App() {
   const cursorCoords = useRef<HTMLSpanElement | null>(null);
   const gridStep = useRef(graticuleStep(6));
 
+  // Two panes. The panel was nine sections in one 340 px column: a scroll
+  // strip where the job (shape an area, write it) sat between datasets and a
+  // setup disclosure, and a sticky reading bar covered its own instructions.
+  const [tab, setTab] = useState<"area" | "library">("area");
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [center, setCenter] = useState<[number, number]>([-1.5, 53.4]);
@@ -377,7 +381,7 @@ export default function App() {
           grid: { type: "geojson", data: empty() as never },
         },
         layers: [
-          { id: "bg", type: "background", paint: { "background-color": "#0b1017" } },
+          { id: "bg", type: "background", paint: { "background-color": "#eceee9" } },
           // Hidden in the style itself so nothing is fetched before the
           // visibility effect runs; MapLibre only loads tiles for visible layers.
           { id: "osm", type: "raster", source: "osm", layout: { visibility: "none" } },
@@ -386,7 +390,7 @@ export default function App() {
             type: "line",
             source: "grid",
             layout: { visibility: "none" },
-            paint: { "line-color": "#1b2836", "line-width": 1 },
+            paint: { "line-color": "#c3cbc0", "line-width": 1 },
           },
         ],
       },
@@ -410,14 +414,14 @@ export default function App() {
         type: "fill",
         source: "features",
         filter: ["==", ["geometry-type"], "Polygon"],
-        paint: { "fill-color": "#2dd4bf", "fill-opacity": 0.18 },
+        paint: { "fill-color": "#1f7a57", "fill-opacity": 0.16 },
       });
       m.addLayer({
         id: "features-line",
         type: "line",
         source: "features",
         filter: ["in", ["geometry-type"], ["literal", ["LineString", "Polygon"]]],
-        paint: { "line-color": "#2dd4bf", "line-width": 1.2, "line-opacity": 0.85 },
+        paint: { "line-color": "#14513b", "line-width": 1.2, "line-opacity": 0.95 },
       });
       m.addLayer({
         id: "features-points",
@@ -426,10 +430,10 @@ export default function App() {
         filter: ["==", ["geometry-type"], "Point"],
         paint: {
           "circle-radius": 3.5,
-          "circle-color": "#2dd4bf",
-          "circle-opacity": 0.85,
+          "circle-color": "#14513b",
+          "circle-opacity": 0.95,
           "circle-stroke-width": 1,
-          "circle-stroke-color": "#0b1017",
+          "circle-stroke-color": "#eceee9",
         },
       });
 
@@ -442,9 +446,9 @@ export default function App() {
           // 11 px across: big enough to aim at from a trackpad, still small
           // next to the ~24 handles a traced ring keeps.
           "circle-radius": 5.5,
-          "circle-color": "#0b1017",
+          "circle-color": "#f6f7f3",
           "circle-stroke-width": 2,
-          "circle-stroke-color": "#fbbf24",
+          "circle-stroke-color": "#b02063",
         },
       });
 
@@ -453,7 +457,10 @@ export default function App() {
         id: "area-fill",
         type: "fill",
         source: "area",
-        paint: { "fill-color": "#fbbf24", "fill-opacity": 0.1 },
+        // A light wash only: on paper a 10 % tint over a 2 km circle turned the
+        // map pink and muddied every feature under it. The 2 px outline does
+        // the work; the fill just says which side of the line you are on.
+        paint: { "fill-color": "#b02063", "fill-opacity": 0.06 },
       });
       m.addLayer({
         id: "area-line",
@@ -461,7 +468,7 @@ export default function App() {
         source: "area",
         // Solid, not dashed: a traced ring has many short segments and MapLibre
         // draws a dash per segment, which turns the outline into chevrons.
-        paint: { "line-color": "#fbbf24", "line-width": 2, "line-opacity": 0.9 },
+        paint: { "line-color": "#b02063", "line-width": 2, "line-opacity": 0.9 },
       });
       void loadShapes();
       setMapReady(true);
@@ -1328,58 +1335,45 @@ export default function App() {
     <div className="app">
       <aside className="panel">
         <header className="brand">
-          <span className="dot" />
           <div>
             <h1>GeoPoint</h1>
             <p>Export the KMZ for an area</p>
           </div>
+          <button className="ghost small" onClick={onImport} disabled={!isDesktop || busy !== null}>
+            Import KMZ…
+          </button>
         </header>
 
-        <button className="primary" onClick={onImport} disabled={!isDesktop || busy !== null}>
-          Import KMZ…
-        </button>
+        <nav className="tabs" role="tablist" aria-label="Panel">
+          <button
+            role="tab"
+            id="tab-area"
+            aria-selected={tab === "area"}
+            aria-controls="pane-area"
+            className={tab === "area" ? "tab on" : "tab"}
+            onClick={() => setTab("area")}
+          >
+            Area
+          </button>
+          <button
+            role="tab"
+            id="tab-library"
+            aria-selected={tab === "library"}
+            aria-controls="pane-library"
+            className={tab === "library" ? "tab on" : "tab"}
+            onClick={() => setTab("library")}
+          >
+            Library
+          </button>
+        </nav>
 
-
-        {datasets.length > 0 && (
-          <section>
-            <h2>Datasets</h2>
-            {storage && (
-              <p className="hint">
-                Index {formatBytes(storage.index_bytes)} · stored originals{" "}
-                {formatBytes(storage.originals_bytes)}
-              </p>
-            )}
-            <ul className="datasets">
-              {datasets.map((d) => (
-                <li key={d.id} className="dataset-row">
-                  <button
-                    className={d.id === selected ? "row active" : "row"}
-                    onClick={() => setSelected(d.id)}
-                  >
-                    <strong>{d.name}</strong>
-                    <span>
-                      {d.features.toLocaleString()} features · {d.folders} folders
-                      {d.archive_bytes > 0 && ` · ${formatBytes(d.archive_bytes)}`}
-                      {d.unsupported.length > 0 && ` · ${d.unsupported.length} unsupported`}
-                    </span>
-                  </button>
-                  {isDesktop && (
-                    <button
-                      className="danger"
-                      onClick={() => void onDelete(d)}
-                      disabled={busy !== null}
-                      title={`Remove ${d.name} from the library`}
-                      aria-label={`Remove ${d.name} from the library`}
-                    >
-                      ×
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
+        <div
+          className="pane"
+          id="pane-area"
+          role="tabpanel"
+          aria-labelledby="tab-area"
+          hidden={tab !== "area"}
+        >
         <section>
           <h2>Area</h2>
           <div className="segmented">
@@ -1555,11 +1549,14 @@ export default function App() {
                 {traceArmed ? "Tracing — drag the map" : "Trace with drag"}
               </button>
               <p className="hint">
-                Click to add a corner, or arm Trace with drag to draw the outline freehand and
-                close the loop back at your start (Shift+drag does the same). Dragging the map
-                pans; dragging a corner handle moves it. {ring.length} point
+                Click the map to add a corner, or arm Trace with drag to trace the outline
+                freehand (Shift+drag does the same). Dragging the map pans; dragging a corner
+                handle moves that corner.
+              </p>
+              <p className="hint">
+                {ring.length} point
                 {ring.length === 1 ? "" : "s"} so far
-                {ring.length < 3 ? " — at least 3 needed." : "."}
+                {ring.length < 3 ? " — 3 corners close the outline." : "."}
               </p>
               <div className="row2">
                 <button
@@ -1575,8 +1572,20 @@ export default function App() {
               </div>
             </>
           )}
-        </section>
 
+          {/* An option of the export, not of the drawing, but this is the only
+              place the area is described, so it sits at the end of it. */}
+          <label className="check">
+            <input type="checkbox" checked={clip} onChange={(e) => setClip(e.target.checked)} />
+            Cut geometry to the area
+          </label>
+          {clip && (
+            <p className="hint">
+              Crossing features are cut to the edge.
+              {mode === "draw" ? " A drawn area must be convex." : ""}
+            </p>
+          )}
+        </section>
 
         {busy && (
           <section className="progress">
@@ -1659,6 +1668,66 @@ export default function App() {
               <li key={w}>{w}</li>
             ))}
           </ul>
+        )}
+
+        {/* The sheet's key, at the foot of the area tab. */}
+        <p className="legend">
+          <span>
+            <i className="swatch data" />
+            Dataset features
+          </span>
+          <span>
+            <i className="swatch area" />
+            Area being exported
+          </span>
+        </p>
+        </div>
+
+        <div
+          className="pane"
+          id="pane-library"
+          role="tabpanel"
+          aria-labelledby="tab-library"
+          hidden={tab !== "library"}
+        >
+        {datasets.length > 0 && (
+          <section>
+            <h2>Datasets</h2>
+            {storage && (
+              <p className="hint">
+                Index {formatBytes(storage.index_bytes)} · stored originals{" "}
+                {formatBytes(storage.originals_bytes)}
+              </p>
+            )}
+            <ul className="datasets">
+              {datasets.map((d) => (
+                <li key={d.id} className="dataset-row">
+                  <button
+                    className={d.id === selected ? "row active" : "row"}
+                    onClick={() => setSelected(d.id)}
+                  >
+                    <strong>{d.name}</strong>
+                    <span>
+                      {d.features.toLocaleString()} features · {d.folders} folders
+                      {d.archive_bytes > 0 && ` · ${formatBytes(d.archive_bytes)}`}
+                      {d.unsupported.length > 0 && ` · ${d.unsupported.length} unsupported`}
+                    </span>
+                  </button>
+                  {isDesktop && (
+                    <button
+                      className="danger"
+                      onClick={() => void onDelete(d)}
+                      disabled={busy !== null}
+                      title={`Remove ${d.name} from the library`}
+                      aria-label={`Remove ${d.name} from the library`}
+                    >
+                      ×
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
 
         <section>
@@ -1939,50 +2008,48 @@ export default function App() {
 
         </details>
 
-        <section className="export-bar" aria-label="Export this area">
-          <p className="export-readout">
-            <span className="big">{preview ? preview.features.toLocaleString() : "—"}</span>
-            <span className="export-caption">
-              {preview ? "features in this area" : noAreaReason}
+        </div>
+      </aside>
+
+      <main className="stage">
+        {/* The sheet's collar: the reading and the one filled button in the
+            window. It used to be a sticky strip at the bottom of the panel,
+            floating over the panel's own instructions. */}
+        <div className="collar collar-top">
+          <p className="reading">
+            <span className={preview ? "count" : "count empty"}>
+              {preview ? preview.features.toLocaleString() : "—"}
             </span>
+            <span className="caption">{preview ? "features in this area" : noAreaReason}</span>
           </p>
-          {preview && (
-            <p className="export-figures">
-              {formatArea(preview.totals.area_m2, areaUnit)} land
-              <i>·</i>
-              {formatLength(preview.totals.length_m, lengthUnit)} road
-              <i>·</i>
-              {preview.totals.polygons} poly / {preview.totals.lines} line /{" "}
-              {preview.totals.points} pt
-            </p>
-          )}
-          {preview && preview.sample.length > 0 && (
-            <p className="sample export-sample">{preview.sample.join(" · ")}</p>
-          )}
-          {preview && preview.unnamed > 0 && (
-            <p className="hint">{preview.unnamed} selected features have no name.</p>
-          )}
-          <label className="check">
-            <input type="checkbox" checked={clip} onChange={(e) => setClip(e.target.checked)} />
-            Cut geometry to the area
-          </label>
-          {clip && (
-            <p className="hint">
-              Crossing features are cut to the edge.
-              {mode === "draw" ? " A drawn area must be convex." : ""}
-            </p>
-          )}
+          <div className="reading-detail">
+            {preview && (
+              <p className="figures">
+                {formatArea(preview.totals.area_m2, areaUnit)} land
+                <i>·</i>
+                {formatLength(preview.totals.length_m, lengthUnit)} road
+                <i>·</i>
+                {preview.totals.polygons} poly / {preview.totals.lines} line /{" "}
+                {preview.totals.points} pt
+              </p>
+            )}
+            {preview && preview.sample.length > 0 && (
+              <p className="sample">{preview.sample.join(" · ")}</p>
+            )}
+            {preview && preview.unnamed > 0 && (
+              <p className="sample">{preview.unnamed} of them have no name.</p>
+            )}
+          </div>
           <button
             className="primary"
             onClick={onExport}
             disabled={!isDesktop || selected === null || !areaReady || busy !== null}
           >
-            Export area as KMZ…
+            Export KMZ…
           </button>
-        </section>
-      </aside>
+        </div>
 
-      <div className={busy ? "map locked" : "map"}>
+        <div className={busy ? "map locked" : "map"}>
         <div className="map-canvas" ref={container} />
         {exploreOpen && selected !== null && (
           <section className="explorer" aria-label="Data explorer">
@@ -2260,36 +2327,38 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="map-notes">
-          {!isDesktop && (
-            <p className="map-note quiet">
+        {!isDesktop && (
+          <div className="map-notes">
+            <p className="map-note">
               Demo mode — a fictional dataset. Import and export need the desktop app.
             </p>
-          )}
-          {viewInfo?.truncated && (
-            <p className="map-note">
-              Showing {viewInfo.returned.toLocaleString()} of{" "}
-              {viewInfo.matched.toLocaleString()} features in view — zoom in for the rest.
-            </p>
-          )}
-          {basemap === "offline" && !exploreOpen && (
-            <p className="map-note quiet">Offline grid — no tiles are requested</p>
-          )}
+          </div>
+        )}
         </div>
-        {/* Written through refs by the map handlers, never by React state:
-            these change with pointer movement. Hidden from assistive tech
-            because the same centre is also in the Area fields. */}
-        <div className="map-hud" aria-hidden="true">
+
+        {/* Bottom collar: what a printed sheet carries in its margin — the
+            scale, the pointer's grid position and which base map is being
+            read. Written through refs, never React state. */}
+        <div className="collar collar-bottom">
           <span className="scale-line" ref={scaleLine} />
           <span className="scale-label" ref={scaleLabel}>
             —
           </span>
           <span className="hud-gap" />
-          <span className="hud-coords" ref={cursorCoords}>
+          <span className="coords" ref={cursorCoords} aria-hidden="true">
             —
           </span>
+          <span className="collar-spacer" />
+          {viewInfo?.truncated && (
+            <span className="collar-warn">
+              {viewInfo.returned.toLocaleString()} of {viewInfo.matched.toLocaleString()} in view
+            </span>
+          )}
+          <span className="collar-base">
+            {basemap === "offline" ? "Offline grid · no tiles" : "OpenStreetMap tiles"}
+          </span>
         </div>
-      </div>
+      </main>
     </div>
   );
 }
