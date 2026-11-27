@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { graticuleStep, metresBetween, scaleBar } from "./mapwidgets";
+import { graticuleStep, isClick, metresBetween, scaleBar } from "./mapwidgets";
 
 describe("graticuleStep", () => {
   it("thins out to whole degrees at continental zooms", () => {
@@ -48,6 +48,22 @@ describe("scaleBar", () => {
     expect(scaleBar(0)).toEqual({ px: 60, label: "—" });
     expect(scaleBar(-4)).toEqual({ px: 60, label: "—" });
     expect(scaleBar(Number.NaN)).toEqual({ px: 60, label: "—" });
+  });
+});
+
+describe("isClick", () => {
+  it("counts a press that never moved as a click", () => {
+    expect(isClick({ x: 10, y: 10 }, { x: 10, y: 10 })).toBe(true);
+    expect(isClick({ x: 10, y: 10 }, { x: 12, y: 11 })).toBe(true);
+  });
+
+  it("counts a press that moved as a pan, so no corner is left behind", () => {
+    expect(isClick({ x: 10, y: 10 }, { x: 40, y: 10 })).toBe(false);
+    expect(isClick({ x: 10, y: 10 }, { x: 13, y: 13 })).toBe(false);
+  });
+
+  it("takes a slop for the hand that shakes", () => {
+    expect(isClick({ x: 0, y: 0 }, { x: 9, y: 0 }, 10)).toBe(true);
   });
 });
 

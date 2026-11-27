@@ -55,7 +55,7 @@ import {
   Storage,
 } from "./api";
 import { formatCoordinates, parseCoordinates } from "./coords";
-import { graticuleStep, metresBetween, scaleBar } from "./mapwidgets";
+import { graticuleStep, isClick, metresBetween, scaleBar } from "./mapwidgets";
 import type { AreaUnit, LengthUnit } from "./units";
 import {
   AREA_UNITS,
@@ -218,9 +218,11 @@ export default function App() {
   const selectedRef = useRef<number | null>(null);
   const modeRef = useRef<Mode>("circle");
   const tracing = useRef(false);
-  const traced = useRef(false);
   const draggingVertex = useRef<number | null>(null);
   const lastTracePoint = useRef<maplibregl.Point | null>(null);
+  // Where the current press landed, so a pan that ends in a click cannot leave
+  // a corner behind. Only the click handler and a new press clear it.
+  const pressPoint = useRef<maplibregl.Point | null>(null);
   // Map chrome is written straight into the DOM: the cursor readout changes on
   // every pointer move, and a 60 Hz React update would re-render the panel.
   const scaleLine = useRef<HTMLSpanElement | null>(null);
@@ -337,6 +339,9 @@ export default function App() {
       center: [-1.5, 53.4],
       zoom: 6,
       attributionControl: { compact: true },
+      // Shift+drag traces the drawn outline, so MapLibre's Shift+drag box zoom
+      // would sit on the same gesture. Nothing here needs a box zoom.
+      boxZoom: false,
       style: {
         version: 8,
         sources: {
@@ -477,19 +482,27 @@ export default function App() {
     });
     scheduleChrome();
 
-    // Drawing uses mousedown/mousemove/mouseup so a traced drag is not also
-    // counted as a click. A press that never moves is a single corner.
+    // Drawing shares the left button with the map, so a plain drag stays
+    // MapLibre's and pans. A press on a corner handle picks that corner up,
+    // Shift+drag traces the outline, and a click that never moved leaves one
+    // corner. Both borrowed gestures hand the drag straight back.
     m.on("mousedown", (e) => {
       if (modeRef.current !== "draw" || e.originalEvent.button !== 0) return;
       const hit = m.queryRenderedFeatures(e.point, { layers: ["vertices"] });
       const index = Number(hit[0]?.properties?.index);
       if (hit.length > 0 && Number.isInteger(index)) {
         draggingVertex.current = index;
+        m.dragPan.disable();
+        return;
+      }
+      if (!e.originalEvent.shiftKey) {
+        // Left alone the press pans; the click that ends it may leave a corner.
+        pressPoint.current = e.point;
         return;
       }
       tracing.current = true;
-      traced.current = false;
       lastTracePoint.current = e.point;
+      m.dragPan.disable();
     });
 
     m.on("mousemove", (e) => {
@@ -499,33 +512,45 @@ export default function App() {
         setRing((r) => r.map((p, i) => (i === vertex ? [e.lngLat.lng, e.lngLat.lat] : p)));
         return;
       }
-      if (!tracing.current) {
-        m.getCanvas().style.cursor = hitVertex(m, e.point) ? "pointer" : "crosshair";
+      if (tracing.current) {
+        const last = lastTracePoint.current;
+        if (last !== null && last.dist(e.point) < TRACE_STEP_PX) return;
+        lastTracePoint.current = e.point;
+        setRing((r) =>
+          r.length >= MAX_TRACE_POINTS ? r : [...r, [e.lngLat.lng, e.lngLat.lat]],
+        );
         return;
       }
-      const last = lastTracePoint.current;
-      if (last !== null && last.dist(e.point) < TRACE_STEP_PX) return;
-      lastTracePoint.current = e.point;
-      traced.current = true;
-      setRing((r) =>
-        r.length >= MAX_TRACE_POINTS ? r : [...r, [e.lngLat.lng, e.lngLat.lat]],
-      );
+      // MapLibre keeps its own grab and grabbing cursors; a handle is the only
+      // thing that changes it in draw mode.
+      m.getCanvas().style.cursor = hitVertex(m, e.point) ? "pointer" : "";
     });
 
-    m.on("mouseup", (e) => {
-      if (draggingVertex.current !== null) {
-        draggingVertex.current = null;
-        return;
-      }
-      if (!tracing.current) return;
+    // A corner drag and a trace both borrow the drag, so whichever ends them
+    // hands panning back. A release outside the window must do the same, or the
+    // map would stay unpannable until the mode changed.
+    const endGesture = () => {
+      if (draggingVertex.current === null && !tracing.current) return;
+      draggingVertex.current = null;
       tracing.current = false;
-      if (!traced.current) setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
-    });
+      pressPoint.current = null;
+      m.dragPan.enable();
+    };
+    m.on("mouseup", endGesture);
+    window.addEventListener("mouseup", endGesture);
 
     // A placemark under the pointer opens the inspector; empty map moves the
-    // area centre. Drawing has its own gesture, so a click there does neither.
+    // area centre. In draw mode the click leaves a corner instead — but a pan
+    // or a handle drag can also end in a click, so only a press that stayed
+    // inside the slop counts. That keeps a drag from leaving corners behind.
     m.on("click", (e) => {
-      if (modeRef.current === "draw") return;
+      const pressed = pressPoint.current;
+      pressPoint.current = null;
+      if (modeRef.current === "draw") {
+        if (pressed === null || !isClick(pressed, e.point)) return;
+        setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
+        return;
+      }
       const hit = m.queryRenderedFeatures(e.point, {
         layers: ["features-points", "features-line", "features-fill"],
       });
@@ -540,6 +565,7 @@ export default function App() {
 
     return () => {
       if (frame !== 0) cancelAnimationFrame(frame);
+      window.removeEventListener("mouseup", endGesture);
       m.remove();
       map.current = null;
     };
@@ -550,14 +576,14 @@ export default function App() {
     if (mode === "circle") setRing([]);
   }, [mode]);
 
-  // Dragging the map would fight the trace gesture, so panning is off while the
-  // draw tool is active. Wheel zoom and the arrow keys still work.
+  // Panning is never disabled: in draw mode a plain drag pans, a click leaves a
+  // corner and Shift+drag traces, so switching modes cannot leave the map
+  // stuck. Leaving draw mode clears any cursor a corner handle set.
   useEffect(() => {
     const m = map.current;
     if (!m || !mapReady) return;
-    if (mode === "draw") m.dragPan.disable();
-    else m.dragPan.enable();
-    m.getCanvas().style.cursor = mode === "draw" ? "crosshair" : "";
+    m.dragPan.enable();
+    if (mode !== "draw") m.getCanvas().style.cursor = "";
   }, [mode, mapReady]);
 
   // Switching base maps only toggles two layers, so the data, the drawn area
@@ -1481,8 +1507,9 @@ export default function App() {
           ) : (
             <>
               <p className="hint">
-                Click to add a corner, or drag to trace the outline and close the loop back at
-                your start. Drag a corner handle to move it. {ring.length} point
+                Click to add a corner, or hold Shift and drag to trace the outline and close the
+                loop back at your start. Drag the map to pan; drag a corner handle to move it.{" "}
+                {ring.length} point
                 {ring.length === 1 ? "" : "s"} so far
                 {ring.length < 3 ? " — at least 3 needed." : "."}
               </p>

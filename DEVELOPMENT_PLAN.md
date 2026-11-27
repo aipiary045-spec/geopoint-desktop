@@ -2331,3 +2331,31 @@ returns its head), so "2 passed" is inferred from the step's exit status, not se
 that a failing assertion, a panicking `expect`, or a non-compiling test now turns the push red instead
 of staying invisible. A tag build still runs `npx tauri build` alone, so tagging a commit whose tests
 never ran remains possible; running them there as well is an open item, not part of this change.
+
+### 2026-11-27 (drawing) — the map pans while the draw tool is active
+
+* **Draw mode owned the left button.** A drag traced and `dragPan` was disabled, so choosing
+  **Draw area** made the map impossible to move except with the wheel and the arrow keys. The tool now
+  shares the button: a plain drag pans, a click leaves a corner, **Shift+drag** traces, and a press on
+  a corner handle still moves it. `boxZoom` is off because MapLibre's box zoom already claimed
+  Shift+drag; nothing used it (ADR-025).
+* **The click is checked against the press.** `isClick` (4 px slop, `src/mapwidgets.ts`) stops a pan
+  or a handle drag from leaving a corner where it ended. A handle drag and a trace disable `dragPan`
+  for their own duration, and a window `mouseup` gives it back, so a release outside the window cannot
+  leave the map stuck.
+* The hint under the mode switch now says which gesture does what.
+
+**Verified in the cloud browser** (384×745, dev server, offline grid): after selecting **Draw area**, a
+left drag of 120×50 px moved the coordinate under a fixed screen point from 53.399225, -1.500500 to
+53.387668, -1.547017 and left the corner count at 0, so the drag panned and placed nothing; three
+clicks then read 1, 2 and 3 corners; dragging the first corner handle 30 px left the count at 3 while
+the outline moved; Shift+drag read 11 corners with the scale bar still at 2 km, so no box zoom ran;
+and a further drag with those 11 corners in place moved the coordinate under the same screen point to
+53.398763, -1.503601 without changing the count. No console errors (only WebGL `ReadPixels`
+performance warnings from the automation). `npm run build` clean, `npx vitest run` **85 passed**
+(3 new `isClick` cases).
+
+**Not verified:** the Tauri window (it cannot be built here), a real mouse on Windows, touch input, and
+whether Shift is discoverable without reading the hint. Separately observed: the `.map-note`
+"Offline grid" paragraph covers a 288×51 px strip at the map's top-left and swallows clicks there —
+pre-existing, not caused by this change.

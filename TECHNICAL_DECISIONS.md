@@ -36,6 +36,7 @@ Date of record: 2026-11-24 (Phase 0).
 | ADR-022 | Validate every export by re-importing it through the real pipeline and structurally diffing | Accepted |
 | ADR-023 | Record sibling order and document-level elements as positions in the index, so export can restore them | Accepted |
 | ADR-024 | Address lookup is a single-shot Nominatim-compatible client: ≥1 s spacing persisted across restarts, disk cache, ODbL attribution, configurable endpoint; no offline gazetteer in v1 | Accepted |
+| ADR-025 | The draw tool shares the left drag with the map: drag pans, click adds a corner, Shift+drag traces; `boxZoom` off | Accepted |
 
 ---
 
@@ -739,3 +740,42 @@ scope); autocomplete (forbidden by the policy and would get the app blocked).
 **Not covered here.** Reverse geocoding (a click → address label), which is a separate endpoint and a
 separate policy question; Photon's GeoJSON response shape; and the public-instance contact detail a
 wide release should carry.
+
+---
+
+## ADR-025 — The draw tool shares the left drag with the map instead of owning it
+
+**Status.** Accepted (2026-11-27). Supersedes the gesture split recorded in the 2026-11-24 *drawing*
+entry of `DEVELOPMENT_PLAN.md`, which disabled `dragPan` while the draw tool was active.
+
+**Context.** The draw tool took every left press in draw mode: a drag traced a freehand outline and a
+press that never moved added a corner. To keep the two apart it called `map.dragPan.disable()`
+whenever the mode was "draw". Once **Draw area** was selected the map could no longer be moved with
+the gesture everyone uses — only the wheel, the +/- keys and the arrow keys worked — so a user picking
+a boundary somewhere else had to leave the mode first. Reported as "when draw area is selected you
+can't move around on the map using click hold drag".
+
+**Decision.** The map keeps its drag in every mode.
+
+* **Left drag pans**, exactly as in radius mode. `dragPan` is never disabled for the mode.
+* **A click adds a corner.** A press that stays inside `CLICK_SLOP_PX` (4 px, `isClick` in
+  `src/mapwidgets.ts`) is a click, which is the backstop for a click that arrives with no drag behind
+  it: MapLibre suppresses the click after a pan, and the slop covers the cases where it does not.
+* **Shift+drag traces** the freehand outline, still sampling every 6 px and capping the ring at
+  2 000 points. `boxZoom` is set to `false` in the map options because MapLibre's box zoom already
+  claims Shift+left-drag; nothing in the app used it.
+* **A press on a corner handle still moves that corner.** That press, and a Shift trace, disable
+  `dragPan` for their own duration and hand it back on `mouseup`; a window-level `mouseup` does the
+  same, so a release outside the window cannot leave the map unable to pan.
+* **The cursor is MapLibre's**: grab, grabbing while panning, `pointer` over a handle. The draw
+  mode's crosshair is gone, because the primary gesture there is now the map's own.
+
+**Consequences.** Panning works in draw mode, including touch panning, which the mode used to disable
+as well. What gets worse: tracing now needs a modifier key, so the one-gesture trace became two, and
+Shift+drag no longer box-zooms. A click inside the "Offline grid" note in the map's top-left corner is
+still swallowed by that overlay — pre-existing, and unchanged here.
+
+**Alternatives rejected.** Separate Pan and Add-corner tools (a mode for something every map already
+does); right-drag to pan (unfamiliar, and MapLibre already rotates on it); tracing only while a second
+button is held (same modifier cost, worse discoverability); pan on a middle drag (invisible on
+trackpads).

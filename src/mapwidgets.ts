@@ -7,6 +7,27 @@
  * scale bar that lies is worse than no scale bar.
  */
 
+/**
+ * Screen-space slop for a press: inside it the pointer never really moved, so
+ * the gesture was a click rather than a drag.
+ */
+export const CLICK_SLOP_PX = 4;
+
+/**
+ * Whether a press from `start` to `end` stayed put, i.e. was a click.
+ *
+ * The draw tool shares the left button with the map: dragging pans and clicking
+ * leaves a corner. A release can still produce a click when the drag handlers
+ * are off, so this is what stops a pan from dropping a corner where it ended.
+ */
+export function isClick(
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  slop = CLICK_SLOP_PX,
+): boolean {
+  return Math.hypot(end.x - start.x, end.y - start.y) <= slop;
+}
+
 /** Graticule spacing for a zoom level: continents down to hectares. */
 export function graticuleStep(zoom: number): number {
   if (zoom < 2) return 30;
