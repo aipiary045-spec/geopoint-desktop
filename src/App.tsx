@@ -131,6 +131,33 @@ function styleFor(basemap: Basemap): maplibregl.StyleSpecification | string {
 }
 
 /**
+ * The base-map switch, drawn on the map rather than in Setup.
+ *
+ * It lived inside a disclosure on the Library tab, which was three clicks, and
+ * once satellite existed this became a control used in the middle of the job —
+ * toggle, look, toggle back — not once at the start. The licence that used to be
+ * spelled out beside it is on the Satellite button's tooltip and in the map's
+ * own attribution, which is where it has to appear anyway.
+ */
+const BASEMAP_OPTIONS: { id: Basemap; label: string; hint: string }[] = [
+  {
+    id: "street",
+    label: "Street",
+    hint: "Roads and labels from OpenFreeMap, drawn from OpenStreetMap data. Needs a connection.",
+  },
+  {
+    id: "satellite",
+    label: "Satellite",
+    hint: "Sentinel-2 cloudless by EOX, about 10 m per pixel. CC BY-NC-SA 4.0 — non-commercial use. Needs a connection.",
+  },
+  {
+    id: "offline",
+    label: "Offline",
+    hint: "A latitude/longitude grid and no network requests.",
+  },
+];
+
+/**
  * Rows per explorer page: enough to browse, small enough to send in one go.
  *
  * Deliberately paged, not virtualised. A page is 100 rows whatever the dataset,
@@ -1932,38 +1959,7 @@ export default function App() {
             enough that the area controls and the export readout fit a
             1366×768 window without scrolling past them. */}
         <details className="setup">
-          <summary>Setup — base map, units, storage, first-run check</summary>
-
-        <section>
-          <h2>Base map</h2>
-          <div className="segmented three">
-            <button
-              className={basemap === "street" ? "seg on" : "seg"}
-              onClick={() => setBasemap("street")}
-            >
-              Street
-            </button>
-            <button
-              className={basemap === "satellite" ? "seg on" : "seg"}
-              onClick={() => setBasemap("satellite")}
-            >
-              Satellite
-            </button>
-            <button
-              className={basemap === "offline" ? "seg on" : "seg"}
-              onClick={() => setBasemap("offline")}
-            >
-              Offline
-            </button>
-          </div>
-          <p className="hint">
-            {basemap === "street"
-              ? "Roads, land use and labels from OpenFreeMap, drawn from OpenStreetMap data. Needs a connection."
-              : basemap === "satellite"
-                ? "Sentinel-2 cloudless imagery, about 10 m per pixel, by EOX. CC BY-NC-SA 4.0 — free for non-commercial use. Needs a connection."
-                : "A plain latitude/longitude grid and no requests. Import, drawing, preview and export all run on this computer."}
-          </p>
-        </section>
+          <summary>Setup — units, storage, first-run check</summary>
 
         <section>
           <h2>Units</h2>
@@ -2442,6 +2438,23 @@ export default function App() {
             </button>
           </div>
         )}
+        {/* On the map, because switching base maps is now part of looking at an
+            area. Bottom-left keeps it clear of the inspector (top right), the
+            explorer (bottom, which sits above it) and the corner you place a
+            first point in. */}
+        <div className="basemap-switch" role="group" aria-label="Base map">
+          {BASEMAP_OPTIONS.map((option) => (
+            <button
+              key={option.id}
+              className={basemap === option.id ? "map-seg on" : "map-seg"}
+              aria-pressed={basemap === option.id}
+              title={option.hint}
+              onClick={() => setBasemap(option.id)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
         {!isDesktop && (
           <div className="map-notes">
             <p className="map-note">

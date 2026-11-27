@@ -917,3 +917,16 @@ basemaps (key required since they moved behind it); keeping OSM raster and addin
 **Not verified.** Tauri's WebView2 honouring this CSP against both hosts (checked in a Chromium
 preview only), the licence position for any future commercial distribution, and imagery currency —
 the 2024 mosaic is current at the time of writing, not necessarily where the user is looking.
+
+**Placement addendum.** The switch first shipped inside the Setup disclosure on the Library tab:
+Library, then open Setup, then press one of three buttons. That was the right home while there were
+only two base maps and one of them was the default, but satellite made this a control used in the
+middle of the job — toggle, look at the imagery, toggle back — and it was three clicks to reach. It is
+now a three-button chip floating on the map's bottom-left (`#101a16` fill for the active one, paper
+under it), and the Base map section is gone from Setup rather than duplicated there. The corner was
+chosen around the overlays: top-right is the inspector, the explorer spans the bottom but now ends
+48 px above the switch so it cannot cover it, and top-left is where a first corner gets placed. The
+licence that used to be spelled out beside the buttons is on the Satellite button's tooltip and in the
+map's own attribution, which has to carry it anyway. The panel did not grow — the Area pane still
+measures 666 px of content in a 666 px pane at 1366×768, and removing the Setup section made the
+Library tab shorter.

@@ -2489,3 +2489,21 @@ Screenshots: `bm-street-2.png`, `bm-sat-2.png`, `bm-offline.png`.
 **Not verified:** Tauri WebView2 against the new CSP (the preview is Chromium, not the Tauri shell),
 Windows, a commercial licence for Sentinel-2, imagery currency where the user actually looks, and
 whether 10 m imagery is detailed enough at the zoom a 200 m radius needs.
+
+### 2026-11-27 (basemap switch) — one click on the map instead of three in Setup
+
+**Changed** (`src/App.tsx`, `src/styles.css`): the Street/Satellite/Offline switch is now a 35 px
+chip floating at the map's bottom-left instead of a section inside the Setup disclosure on the
+Library tab, and that section is removed rather than duplicated. `BASEMAP_OPTIONS` holds the three
+labels and their tooltips (the Satellite one carries the CC BY-NC-SA note that used to be panel text).
+The explorer now ends 48 px above the bottom edge so it cannot cover the switch, and the Setup
+summary drops “base map” from its list.
+
+**Verified** in the cloud browser at 1366×768: the chip measures 176×35 px at (326, 697) with 29 px
+buttons, 10 px from the map's left and bottom edges; pressing Satellite inside it switched the base
+map (collar read “Sentinel-2 imagery · EOX”, `aria-pressed` moved to Satellite) and pressing Street
+switched back. The Area pane still measures 666 px of content in a 666 px pane, so the controls did
+not lengthen the panel; Setup no longer matches “Base map”. With the explorer open its bottom edge is
+at 694 px against the chip's top at 699 px, so nothing overlaps. `npm run build` clean,
+`npx vitest run` **88 passed**. Screenshots: `switch-street.png`, `switch-satellite.png`,
+`switch-explorer.png`.
