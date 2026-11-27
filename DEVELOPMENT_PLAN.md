@@ -2359,3 +2359,29 @@ performance warnings from the automation). `npm run build` clean, `npx vitest ru
 whether Shift is discoverable without reading the hint. Separately observed: the `.map-note`
 "Offline grid" paragraph covers a 288×51 px strip at the map's top-left and swallows clicks there —
 pre-existing, not caused by this change.
+
+### 2026-11-27 (trackpad) — arm the pen from the panel, and make the corner handles hittable
+
+* **Shift+drag was a laptop-hostile gesture.** Holding a modifier while tap-dragging on a trackpad is
+  the awkward part of the previous change, so tracing is now armed: a **Trace with drag** button in the
+  draw panel turns the next drag into a traced outline, then the button clears itself and dragging pans
+  again, so the mode can never be left unable to move. Shift+drag still works as a one-off. An armed
+  press that never moves still leaves a single corner, so arming and clicking is not a dead end.
+* **A 9 px handle is a hard target for a trackpad.** Handles are drawn 11 px across (`circle-radius`
+  5.5, stroke 2) and hit-tested in a square of `HANDLE_HIT_PX` = 9 px each way around the pointer
+  (`handleHitBox`, `src/mapwidgets.ts`), used by both the press and the hover cursor.
+
+**Verified in the cloud browser** (384×745, dev server): with the pen off, a drag moved the coordinate
+under a fixed screen point from 53.394140, -1.493135 to 53.384893, -1.530349 and left 0 corners; the
+button then read "Trace with drag" / `aria-pressed=false`. Armed, it read "Tracing — drag the map" /
+`true`, six paced drag steps produced six corners, the coordinate under the fixed point did not move
+(so the map did not pan), and the button returned to "Trace with drag" / `false` on release; the next
+drag panned (53.384893, -1.530349 → 53.392291, -1.496236) with the corners unchanged. Corner handles:
+the cursor is `pointer` 7 px away from a corner and empty 20 px away, and a press 7 px off a handle +
+drag left the corner count at 3 with the map unmoved, while a press 20 px clear of every handle panned
+with the count still 3. `npm run build` clean, `npx vitest run` **87 passed** (2 new `handleHitBox`
+cases).
+
+**Not verified:** a physical trackpad (the automation is synthetic mouse input), the Tauri window,
+Windows. Two-finger scroll still zooms rather than pans — MapLibre's default and the web-map
+convention, deliberately unchanged.

@@ -14,6 +14,30 @@
 export const CLICK_SLOP_PX = 4;
 
 /**
+ * Half-width of the square used to hit-test a corner handle, in screen px.
+ *
+ * The handle is drawn 11 px across. A mouse can aim at that; a trackpad cannot
+ * reliably, so the test uses an 18 px box around the point.
+ */
+export const HANDLE_HIT_PX = 9;
+
+/**
+ * The square to hit-test a corner handle with, as MapLibre's two-point box.
+ *
+ * Kept here rather than inline so the size is one number, used by both the
+ * press that picks a handle up and the hover that changes the cursor.
+ */
+export function handleHitBox(
+  point: { x: number; y: number },
+  slop = HANDLE_HIT_PX,
+): [[number, number], [number, number]] {
+  return [
+    [point.x - slop, point.y - slop],
+    [point.x + slop, point.y + slop],
+  ];
+}
+
+/**
  * Whether a press from `start` to `end` stayed put, i.e. was a click.
  *
  * The draw tool shares the left button with the map: dragging pans and clicking

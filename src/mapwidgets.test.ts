@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { graticuleStep, isClick, metresBetween, scaleBar } from "./mapwidgets";
+import {
+  graticuleStep,
+  handleHitBox,
+  isClick,
+  metresBetween,
+  scaleBar,
+} from "./mapwidgets";
 
 describe("graticuleStep", () => {
   it("thins out to whole degrees at continental zooms", () => {
@@ -64,6 +70,21 @@ describe("isClick", () => {
 
   it("takes a slop for the hand that shakes", () => {
     expect(isClick({ x: 0, y: 0 }, { x: 9, y: 0 }, 10)).toBe(true);
+  });
+});
+
+describe("handleHitBox", () => {
+  it("wraps the point in a square wide enough for a trackpad", () => {
+    expect(handleHitBox({ x: 100, y: 50 })).toEqual([
+      [91, 41],
+      [109, 59],
+    ]);
+  });
+
+  it("keeps the point at its centre whatever the slop", () => {
+    const [[left, top], [right, bottom]] = handleHitBox({ x: 7, y: -3 }, 20);
+    expect((left + right) / 2).toBe(7);
+    expect((top + bottom) / 2).toBe(-3);
   });
 });
 

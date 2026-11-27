@@ -55,7 +55,13 @@ import {
   Storage,
 } from "./api";
 import { formatCoordinates, parseCoordinates } from "./coords";
-import { graticuleStep, isClick, metresBetween, scaleBar } from "./mapwidgets";
+import {
+  graticuleStep,
+  handleHitBox,
+  isClick,
+  metresBetween,
+  scaleBar,
+} from "./mapwidgets";
 import type { AreaUnit, LengthUnit } from "./units";
 import {
   AREA_UNITS,
@@ -182,9 +188,12 @@ const MAX_TRACE_POINTS = 2_000;
 
 
 
-function hitVertex(m: maplibregl.Map, point: maplibregl.Point): boolean {
-  if (!m.getLayer("vertices")) return false;
-  return m.queryRenderedFeatures(point, { layers: ["vertices"] }).length > 0;
+/** The corner handle under a point, in a box wide enough for a trackpad. */
+function vertexAt(m: maplibregl.Map, point: maplibregl.Point): number | null {
+  if (!m.getLayer("vertices")) return null;
+  const hits = m.queryRenderedFeatures(handleHitBox(point), { layers: ["vertices"] });
+  const index = Number(hits[0]?.properties?.index);
+  return hits.length > 0 && Number.isInteger(index) ? index : null;
 }
 
 function ringOf(lon: number, lat: number, radiusM: number): [number, number][] {
@@ -218,6 +227,10 @@ export default function App() {
   const selectedRef = useRef<number | null>(null);
   const modeRef = useRef<Mode>("circle");
   const tracing = useRef(false);
+  const traceAdded = useRef(false);
+  // Read inside map handlers, which are created once, so the panel's toggle
+  // reaches them through a ref rather than a dependency that rebuilds the map.
+  const traceArmedRef = useRef(false);
   const draggingVertex = useRef<number | null>(null);
   const lastTracePoint = useRef<maplibregl.Point | null>(null);
   // Where the current press landed, so a pan that ends in a click cannot leave
@@ -235,6 +248,9 @@ export default function App() {
   const [center, setCenter] = useState<[number, number]>([-1.5, 53.4]);
   const [radius, setRadius] = useState(2000);
   const [mode, setMode] = useState<Mode>("circle");
+  // Tracing used to need Shift held during the drag, which is awkward with a
+  // trackpad in one hand. The panel arms the pen instead, for one outline.
+  const [traceArmed, setTraceArmed] = useState(false);
   const [ring, setRing] = useState<[number, number][]>([]);
   // The export-ready selection the preview shows: the same object the KMZ,
   // CSV, workbook and summary writers consume.
@@ -417,9 +433,11 @@ export default function App() {
         type: "circle",
         source: "vertices",
         paint: {
-          "circle-radius": 4.5,
+          // 11 px across: big enough to aim at from a trackpad, still small
+          // next to the ~24 handles a traced ring keeps.
+          "circle-radius": 5.5,
           "circle-color": "#0b1017",
-          "circle-stroke-width": 1.5,
+          "circle-stroke-width": 2,
           "circle-stroke-color": "#fbbf24",
         },
       });
@@ -488,19 +506,23 @@ export default function App() {
     // corner. Both borrowed gestures hand the drag straight back.
     m.on("mousedown", (e) => {
       if (modeRef.current !== "draw" || e.originalEvent.button !== 0) return;
-      const hit = m.queryRenderedFeatures(e.point, { layers: ["vertices"] });
-      const index = Number(hit[0]?.properties?.index);
-      if (hit.length > 0 && Number.isInteger(index)) {
-        draggingVertex.current = index;
+      const handle = vertexAt(m, e.point);
+      if (handle !== null) {
+        draggingVertex.current = handle;
         m.dragPan.disable();
         return;
       }
-      if (!e.originalEvent.shiftKey) {
+      // The panel arms tracing, because holding Shift while dragging is awkward
+      // on a trackpad; Shift still works for a quick one-off outline.
+      if (!traceArmedRef.current && !e.originalEvent.shiftKey) {
         // Left alone the press pans; the click that ends it may leave a corner.
         pressPoint.current = e.point;
         return;
       }
       tracing.current = true;
+      traceAdded.current = false;
+      // An armed press that never moves is still a click, so it leaves one corner.
+      pressPoint.current = e.point;
       lastTracePoint.current = e.point;
       m.dragPan.disable();
     });
@@ -516,6 +538,7 @@ export default function App() {
         const last = lastTracePoint.current;
         if (last !== null && last.dist(e.point) < TRACE_STEP_PX) return;
         lastTracePoint.current = e.point;
+        traceAdded.current = true;
         setRing((r) =>
           r.length >= MAX_TRACE_POINTS ? r : [...r, [e.lngLat.lng, e.lngLat.lat]],
         );
@@ -523,18 +546,23 @@ export default function App() {
       }
       // MapLibre keeps its own grab and grabbing cursors; a handle is the only
       // thing that changes it in draw mode.
-      m.getCanvas().style.cursor = hitVertex(m, e.point) ? "pointer" : "";
+      m.getCanvas().style.cursor = vertexAt(m, e.point) !== null ? "pointer" : "";
     });
 
     // A corner drag and a trace both borrow the drag, so whichever ends them
     // hands panning back. A release outside the window must do the same, or the
     // map would stay unpannable until the mode changed.
     const endGesture = () => {
-      if (draggingVertex.current === null && !tracing.current) return;
+      const wasTracing = tracing.current;
+      const traced = traceAdded.current;
+      if (draggingVertex.current === null && !wasTracing) return;
       draggingVertex.current = null;
       tracing.current = false;
-      pressPoint.current = null;
+      traceAdded.current = false;
+      if (!wasTracing || traced) pressPoint.current = null;
       m.dragPan.enable();
+      // The armed pen draws one outline and then hands the drag back to the map.
+      if (wasTracing) setTraceArmed(false);
     };
     m.on("mouseup", endGesture);
     window.addEventListener("mouseup", endGesture);
@@ -573,8 +601,15 @@ export default function App() {
 
   useEffect(() => {
     modeRef.current = mode;
-    if (mode === "circle") setRing([]);
+    if (mode === "circle") {
+      setRing([]);
+      setTraceArmed(false);
+    }
   }, [mode]);
+
+  useEffect(() => {
+    traceArmedRef.current = traceArmed;
+  }, [traceArmed]);
 
   // Panning is never disabled: in draw mode a plain drag pans, a click leaves a
   // corner and Shift+drag traces, so switching modes cannot leave the map
@@ -1506,10 +1541,17 @@ export default function App() {
             </>
           ) : (
             <>
+              <button
+                className={traceArmed ? "seg trace-arm on" : "seg trace-arm"}
+                aria-pressed={traceArmed}
+                onClick={() => setTraceArmed((armed) => !armed)}
+              >
+                {traceArmed ? "Tracing — drag the map" : "Trace with drag"}
+              </button>
               <p className="hint">
-                Click to add a corner, or hold Shift and drag to trace the outline and close the
-                loop back at your start. Drag the map to pan; drag a corner handle to move it.{" "}
-                {ring.length} point
+                Click to add a corner, or arm Trace with drag to draw the outline freehand and
+                close the loop back at your start (Shift+drag does the same). Dragging the map
+                pans; dragging a corner handle moves it. {ring.length} point
                 {ring.length === 1 ? "" : "s"} so far
                 {ring.length < 3 ? " — at least 3 needed." : "."}
               </p>

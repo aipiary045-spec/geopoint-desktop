@@ -148,6 +148,9 @@ dd { margin: 0; font-variant-numeric: tabular-nums; }
 }
 .seg.on { color: var(--text); border-color: var(--accent); background: rgba(45, 212, 191, 0.1); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+/* The traced-outline pen: a full-width segment of its own, sized like the mode
+   switch above it so its armed state is read the same way. */
+.trace-arm { width: 100%; text-align: center; }
 
 /* A typed coordinate pair: wide enough for a full DMS string, plus Go. */
 .coord-row { display: grid; grid-template-columns: minmax(0, 1fr) 48px; gap: 6px; }

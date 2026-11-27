@@ -761,9 +761,10 @@ can't move around on the map using click hold drag".
 * **A click adds a corner.** A press that stays inside `CLICK_SLOP_PX` (4 px, `isClick` in
   `src/mapwidgets.ts`) is a click, which is the backstop for a click that arrives with no drag behind
   it: MapLibre suppresses the click after a pan, and the slop covers the cases where it does not.
-* **Shift+drag traces** the freehand outline, still sampling every 6 px and capping the ring at
-  2 000 points. `boxZoom` is set to `false` in the map options because MapLibre's box zoom already
-  claims Shift+left-drag; nothing in the app used it.
+* **Tracing is armed, not held.** A **Trace with drag** button in the draw panel arms the pen for one
+  outline: the next drag traces (sampling every 6 px, capped at 2 000 points), then the drag goes back
+  to the map by itself, so the mode cannot be left unpannable. Shift+drag still traces without the
+  panel, for a one-off; `boxZoom` is `false` because MapLibre's box zoom already claims Shift+left-drag.
 * **A press on a corner handle still moves that corner.** That press, and a Shift trace, disable
   `dragPan` for their own duration and hand it back on `mouseup`; a window-level `mouseup` does the
   same, so a release outside the window cannot leave the map unable to pan.
@@ -771,9 +772,19 @@ can't move around on the map using click hold drag".
   mode's crosshair is gone, because the primary gesture there is now the map's own.
 
 **Consequences.** Panning works in draw mode, including touch panning, which the mode used to disable
-as well. What gets worse: tracing now needs a modifier key, so the one-gesture trace became two, and
+as well. What gets worse: tracing is two gestures — arm, then drag — unless Shift is held, and
 Shift+drag no longer box-zooms. A click inside the "Offline grid" note in the map's top-left corner is
 still swallowed by that overlay — pre-existing, and unchanged here.
+
+**Trackpad addendum.** The gesture above assumes Shift can be held while dragging with the same hand,
+which is the wrong assumption on the laptop this runs on: a trackpad drag is often a tap-drag, and a
+9 px handle is a small target for a trackpad pointer. So the pen is armed from the panel instead of
+from a held key, handles are drawn 11 px across instead of 9, and the hit test is a square of
+`HANDLE_HIT_PX` = 9 px each way around the pointer (`handleHitBox` in `src/mapwidgets.ts`), shared by
+the press that grabs a handle and the hover that changes the cursor. The square is MapLibre's shape
+(`queryRenderedFeatures` takes a box), and its corners reach 12.7 px from the pointer, which is as far
+as a trackpad should have to aim. Two-finger scrolling still zooms and pinch still zooms through
+MapLibre's `scrollZoom`; that is the convention every web map uses, so it was left alone.
 
 **Alternatives rejected.** Separate Pan and Add-corner tools (a mode for something every map already
 does); right-drag to pan (unfamiliar, and MapLibre already rotates on it); tracing only while a second
