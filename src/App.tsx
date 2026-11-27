@@ -439,7 +439,10 @@ export default function App() {
       paint: { "line-color": "#8b958d", "line-width": 1, "line-opacity": 0.55 },
     });
 
-    m.addSource("features", { type: "geojson", data: empty() as never });
+    // `promoteId` lets a feature be told apart from its neighbours for hover:
+    // the KMZ ids come through as `properties.id`, and without promotion
+    // MapLibre has no handle to set state on.
+    m.addSource("features", { type: "geojson", data: empty() as never, promoteId: "id" });
     m.addLayer({
       id: "features-fill",
       type: "fill",
@@ -447,21 +450,57 @@ export default function App() {
       filter: ["==", ["geometry-type"], "Polygon"],
       paint: { "fill-color": "#1f7a57", "fill-opacity": 0.2 },
     });
+    // Polygon outlines: the edge of an area, drawn light. A line feature and a
+    // polygon edge used to share one 1.7 px stroke, which is why a network of
+    // pipelines read as grey texture rather than as infrastructure.
     m.addLayer({
       id: "features-casing",
       type: "line",
       source: "features",
-      filter: ["in", ["geometry-type"], ["literal", ["LineString", "Polygon"]]],
+      filter: ["==", ["geometry-type"], "Polygon"],
       // Just wide enough to separate the ink from the base map: much wider and
       // the casing reads as a white outline with a thin line inside it.
       paint: { "line-color": "#f6f7f3", "line-width": 3, "line-opacity": 0.85 },
     });
     m.addLayer({
+      id: "features-edge",
+      type: "line",
+      source: "features",
+      filter: ["==", ["geometry-type"], "Polygon"],
+      paint: {
+        "line-color": "#101a16",
+        "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 3, 1.7],
+        "line-opacity": 0.95,
+      },
+    });
+    // Lines are the reason an oil company cuts a KMZ up, so they are drawn
+    // heavier than a polygon's edge: a 3 px stroke over a 6 px paper casing
+    // holds up against pale streets, imagery and a hundred neighbours.
+    m.addLayer({
+      id: "features-line-casing",
+      type: "line",
+      source: "features",
+      filter: ["==", ["geometry-type"], "LineString"],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": "#f6f7f3",
+        "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 10, 6],
+        "line-opacity": 0.92,
+      },
+    });
+    m.addLayer({
       id: "features-line",
       type: "line",
       source: "features",
-      filter: ["in", ["geometry-type"], ["literal", ["LineString", "Polygon"]]],
-      paint: { "line-color": "#101a16", "line-width": 1.7, "line-opacity": 0.95 },
+      filter: ["==", ["geometry-type"], "LineString"],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": "#101a16",
+        // 3 px normally, 6 px under the pointer: picking one line out of a
+        // hundred needs the pointer to change the line, not just the cursor.
+        "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 6, 3],
+        "line-opacity": 1,
+      },
     });
     m.addLayer({
       id: "features-points",
@@ -469,7 +508,7 @@ export default function App() {
       source: "features",
       filter: ["==", ["geometry-type"], "Point"],
       paint: {
-        "circle-radius": 3.5,
+        "circle-radius": ["case", ["boolean", ["feature-state", "hover"], false], 7, 3.5],
         "circle-color": "#101a16",
         "circle-opacity": 0.95,
         "circle-stroke-width": 1.5,
@@ -687,16 +726,34 @@ export default function App() {
     // nothing said so — the cursor stayed a grab hand right up to the click.
     // `queryRenderedFeatures` at a point only tests the tiles already drawn, so
     // this is the same cost as the click it advertises.
+    let hoverId: number | null = null;
+    const clearHover = () => {
+      if (hoverId !== null) {
+        m.setFeatureState({ source: "features", id: hoverId }, { hover: false });
+      }
+      hoverId = null;
+    };
     m.on("mousemove", (e) => {
       if (modeRef.current === "draw") return;
       // Mid-drag the map owns the cursor: it is grabbing, not offering a click.
       if (e.originalEvent.buttons !== 0) return;
       if (!m.getLayer("features-fill")) return;
       const hit = m.queryRenderedFeatures(e.point, {
-        layers: ["features-points", "features-line", "features-fill"],
+        layers: ["features-points", "features-line", "features-edge"],
       });
       m.getCanvas().style.cursor = hit.length > 0 ? "pointer" : "";
+      const rawId = Number(hit[0]?.properties?.id);
+      const id = hit.length > 0 && Number.isInteger(rawId) ? rawId : null;
+      if (id === hoverId) return;
+      if (hoverId !== null) {
+        m.setFeatureState({ source: "features", id: hoverId }, { hover: false });
+      }
+      hoverId = id;
+      if (id !== null) {
+        m.setFeatureState({ source: "features", id }, { hover: true });
+      }
     });
+    m.on("mouseout", clearHover);
 
     // A corner drag and a trace both borrow the drag, so whichever ends them
     // hands panning back. A release outside the window must do the same, or the
@@ -729,7 +786,7 @@ export default function App() {
         return;
       }
       const hit = m.queryRenderedFeatures(e.point, {
-        layers: ["features-points", "features-line", "features-fill"],
+        layers: ["features-points", "features-line", "features-edge"],
       });
       const id = Number(hit[0]?.properties?.id);
       if (hit.length > 0 && Number.isInteger(id)) {

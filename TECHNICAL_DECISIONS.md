@@ -1057,3 +1057,47 @@ taking the space from the inspector.
 
 **Not verified:** Windows itself at 125 %/150 % (the viewports were emulated at those CSS sizes in
 Chromium, not on a scaled WebView2), and the actual laptop's DPI behaviour.
+
+## ADR-029 — Pipelines are the subject, not the edge of a polygon
+
+**Context.** The app exists so an oil company can cut a large KMZ down to the area being worked:
+the features that matter are pipelines and pads. On the map, a line feature and a polygon outline
+shared one pair of strokes — 3 px paper casing, 1.7 px `#101a16` ink — so a network of pipelines
+read as grey texture laid over the base map rather than as infrastructure, and worse on Positron's
+pale roads and at laptop zoom.
+
+**Decision.**
+
+* **Lines get their own, heavier pair.** A 6 px paper casing at 0.92 and a 3 px ink stroke at full
+  opacity, with round joins and caps. Polygon outlines keep the light pair (3 / 1.7) because an area
+  boundary is context, while a pipeline is the thing being cut for. This is nearly double the old
+  weight and the casing, not the base map, is what the stroke is read against.
+* **The palette does not change.** Lines stay ink: near-black on a pale map is the highest contrast
+  available, and magenta stays reserved for the area being exported. Weight and casing carry the
+  distinction, so a pipeline never reads as a boundary.
+* **The pointer picks a line out.** Hovering thickens what is under the pointer — line 3 → 6 px
+  (casing 6 → 10), polygon edge 1.7 → 3, point radius 3.5 → 7 — so one pipeline can be identified in
+  a hundred without clicking each one.
+* **Feature state, not a second source.** The features source now carries `promoteId: "id"` (the KMZ
+  id is already in `properties.id`), and the hover is a `["feature-state","hover"]` case inside the
+  existing paint properties. A dedicated "hover" source was tried first: it needs `setData` on every
+  pointer move, which round-trips through the worker, and in practice the layer rendered nothing.
+  Feature state is a paint-time lookup and needs no re-upload.
+* **The click and hover hit-tests name the new layer.** Polygon edges moved `features-line` →
+  `features-edge` for polygons, so both queries list `features-points`, `features-line` and
+  `features-edge`; without that, clicking a polygon would have started moving the area centre
+  instead of opening the inspector.
+
+**Consequences.** At 3 px on a 6 px casing a dense network reads as a network, which is the point,
+but it is a heavier map than before; if it proves too heavy the widths are two numbers in
+`addOverlays`. Promotion gives every feature an id, so future selection highlighting is available
+without another data path.
+
+**Verified** in the cloud browser at 1366 × 768 on the demo dataset: lines render visibly heavier
+than polygon edges over the street base map; with `feature-state.hover` set on line 16
+("Low Fell circuit") that line renders at double width in a clipped screenshot comparison; the
+pointer path sets the state (`getFeatureState({source:"features", id:7})` → `{hover:true}`) and the
+cursor still turns to a pointer over features. `npm run build` clean, `npx vitest run` **88 passed**.
+
+**Not verified:** a real pipeline KMZ (the demo dataset is a fictional 14 features), the Tauri
+window, and how the heavier network looks where lines are dense — the demo has five.

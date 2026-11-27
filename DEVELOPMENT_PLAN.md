@@ -2611,3 +2611,29 @@ Screenshots: `scale2-1093.png`, `scale2-910.png`.
 
 **Not verified:** real Windows scaling (viewports emulated at those CSS sizes in Chromium), and the
 laptop itself.
+
+### 2026-11-27 (pipelines) — line features drawn as infrastructure, and a hover highlight
+
+The point of the app is cutting a big oil-company KMZ down to an area; pipelines and pads are what
+has to be visible. Lines and polygon outlines had shared one 1.7 px stroke, which read as grey
+texture.
+
+**Changed (`src/App.tsx`, `addOverlays`):**
+
+* Polygon outlines keep 3 / 1.7 px; **lines** get a 6 px paper casing and a 3 px ink stroke with
+  round joins and caps. Palette unchanged — ink for data, magenta still only for the area.
+* Hover highlight via feature state: `promoteId: "id"` on the features source, `line-width` case
+  3 → 6 (casing 6 → 10), polygon edge 1.7 → 3, point radius 3.5 → 7. Feature state rather than a
+  second GeoJSON source, which needed `setData` per pointer move and rendered nothing.
+* Click and hover hit-tests updated for the new `features-edge` layer.
+
+**Verified** at 1366 × 768: lines clearly heavier than polygon edges; hovering line 16 ("Low Fell
+circuit") doubles its width (clipped before/after screenshots `pipe-no-hover.png`,
+`pipe-with-hover.png`); the pointer sets `feature-state` correctly (`{hover: true}` on the hovered
+id). Build clean, 88 tests pass. Full view: `pipelines-final.png`.
+
+**Not verified:** a real pipeline KMZ, dense networks, the Tauri window.
+
+**Open question for the owner:** line features have no place marker or label on the map — a pipeline
+is only identifiable by pointing at it. Options and a recommendation are in the reply, not in code
+yet.
