@@ -2308,3 +2308,23 @@ snake_case key is now rejected; `npx tsc --noEmit` and `npm run build` clean, `n
 **Not verified locally:** the shell still cannot be compiled here (no GTK/WebKit headers), so the Rust
 change is checked by the Windows CI job (`cargo check --all-targets`, which compiles the new tests) and
 by the tag build. The fix itself has not been exercised by saving a KMZ in the app — that needs Windows.
+
+### 2026-11-27 (tests) — the `AreaDto` tests are now run, not just compiled
+
+* **Compiling a test is not running it.** The `Checks` workflow's `shell` job ran
+  `cargo check --manifest-path src-tauri/Cargo.toml --all-targets`, which does build `#[cfg(test)]`
+  code, but no job ever executed the shell's test binary — so the two payload tests added with the
+  v0.1.5 fix would have stayed green no matter which key names the enum asked for.
+* **The `shell` job now runs `cargo test --manifest-path src-tauri/Cargo.toml --lib`** between the two
+  `cargo check` steps. It runs in that job rather than the Linux `checks` job because the shell crate
+  needs WebKit/GTK headers on Linux and WebView2 on Windows; the Windows runner is already there and
+  it is the toolchain the shipped exe uses. `--lib` keeps it to the library target, so only the
+  crate's own unit tests run — no GUI, no window, no `generate_context!` runtime.
+* **Scope:** this covers pushes to `main` (`ci.yml`'s only trigger, unchanged). A tag build still runs
+  `npx tauri build` alone, so tagging a commit whose tests never ran is possible; running them there
+  as well is an open item, not part of this change.
+
+**Not verified:** the step has not run yet — this VM has no Windows toolchain and no WebKit headers, so
+whether `cargo test --lib` links and executes on the runner will only be known from the first `Checks`
+run after the push. The two tests themselves pass under the same serde version in the scratch crate
+(`artifacts/serdecheck`), so a failure would be build wiring, not the assertions.

@@ -3,8 +3,9 @@ name: Checks
 # `windows-build.yml` only runs on a tag, so ordinary work on `main` was never
 # verified by anything: a change could break formatting, lint, a test or the
 # TypeScript build and nobody would know until a release was tagged. This job
-# runs the same four checks that are run by hand before a commit — fmt, clippy,
-# `cargo test --workspace` and `npm run build` — on every push to `main`.
+# runs the same checks that are run by hand before a commit — fmt, clippy,
+# `cargo test --workspace`, `npm test` and `npm run build` — on every push to
+# `main`, plus the shell crate's own unit tests on Windows.
 #
 # The `checks` job runs on Linux on purpose: the workspace crates
 # (`geopoint-core`, `geopoint-app`) are plain Rust with no GUI dependencies, so a
@@ -92,6 +93,14 @@ jobs:
 
       - name: Check the shell (dev)
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+      # `--all-targets` above only *compiles* `#[cfg(test)]` code; nothing ran
+      # it, so the `AreaDto` payload tests added after v0.1.4 sat unexecuted and
+      # could not have caught the camelCase/snake_case mismatch that rejected
+      # every area command. This runs them on the same Windows toolchain the app
+      # ships with, so a payload regression fails the push, not the release.
+      - name: Test the shell's payload contracts
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Check the shell (release, custom-protocol)
         run: cargo check --manifest-path src-tauri/Cargo.toml --release --features custom-protocol
