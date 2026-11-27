@@ -134,6 +134,14 @@ jobs:
             that follow the chosen unit, a radius slider that can sit on 1,609.344 m, a
             sortable explorer, an accessible map canvas, and a session message log.
 
+            **Fixed in v0.1.5:** v0.1.4 could not save a KMZ at all. Every area command —
+            the preview, "Save area" and all five export formats — was rejected with
+            `invalid args 'area' for command 'export_area': missing field 'radius_m'`.
+            The Rust enum camel-cased its variant names but not its field names, so it
+            asked for a `radius_m` key the window never sends. The field now arrives as
+            `radiusM` (as the explorer query already does), and two unit tests pin both
+            payload shapes so it cannot regress silently.
+
             **No internet needed.** The map opens on the built-in offline lat/lon
             grid and requests no tiles, so importing, picking an area, previewing
             and exporting all work with the network unplugged. Street tiles are an

@@ -48,8 +48,18 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// What the UI picked: a radius around a point, or a drawn ring.
+///
+/// `rename_all` renames the variants; `rename_all_fields` is what carries the
+/// camelCase into the fields, so the window's `radiusM` arrives as `radius_m`.
+/// Without it the circle variant demanded a `radius_m` key nothing sends, and
+/// every area command — preview, save and export — failed with "missing field
+/// `radius_m`".
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 enum AreaDto {
     Circle {
         lon: f64,
@@ -1282,4 +1292,41 @@ pub fn run() {
         tauri::RunEvent::Exit => events.note("exit", "clean exit"),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod area_dto_tests {
+    use super::AreaDto;
+
+    // The window's `AreaSpec` (src/api.ts) is the other half of this contract.
+    // v0.1.4 shipped without `rename_all_fields`, so the circle demanded a
+    // `radius_m` key nothing sent and every area command failed in the shell;
+    // these two cases are what was missing from the suite.
+    #[test]
+    fn circle_arrives_with_the_camel_case_radius() {
+        let parsed: AreaDto = serde_json::from_str(
+            r#"{"kind":"circle","lon":13.3777034,"lat":52.5162699,"radiusM":1609.344}"#,
+        )
+        .expect("the window's circle payload must deserialize");
+        match parsed {
+            AreaDto::Circle { lon, lat, radius_m } => {
+                assert!((lon - 13.3777034).abs() < 1e-9);
+                assert!((lat - 52.5162699).abs() < 1e-9);
+                assert!((radius_m - 1609.344).abs() < 1e-9);
+            }
+            AreaDto::Polygon { .. } => panic!("a circle was parsed as a polygon"),
+        }
+    }
+
+    #[test]
+    fn polygon_arrives_as_lon_lat_pairs() {
+        let parsed: AreaDto = serde_json::from_str(
+            r#"{"kind":"polygon","ring":[[13.4,52.5],[13.5,52.5],[13.5,52.6]]}"#,
+        )
+        .expect("the window's ring payload must deserialize");
+        match parsed {
+            AreaDto::Polygon { ring } => assert_eq!(ring.len(), 3),
+            AreaDto::Circle { .. } => panic!("a polygon was parsed as a circle"),
+        }
+    }
 }

@@ -2284,3 +2284,27 @@ arithmetic it reads is already covered).
 **Not verified:** neither v0.1.4 artifact has been launched on Windows, so first-run behaviour and the
 new address field in the shipped WebView2 are unobserved. Signing and timing against real 100–500 MB
 KMZ files remain open, as in v0.1.3.
+
+### 2026-11-27 (fix) — v0.1.4 rejected the area the window sent, so nothing could be saved
+
+* **The first real run found the bug the tests could not.** Saving or exporting in the v0.1.4 shell
+  failed with `invalid args 'area' for command 'export_area': missing field 'radius_m'`. `AreaDto`
+  carried `rename_all = "camelCase"`, which renames the enum's *variants* only; the circle's field was
+  still `radius_m` on the wire, while `src/api.ts` `AreaSpec` sends `radiusM`. Every command taking an
+  area was affected — `prepare_export` (the preview), `areas_add` and all five writers.
+* **`rename_all_fields = "camelCase"`** carries the convention into the fields, which is what
+  `ExplorerQueryDto` already does with its struct-level `rename_all` (`dataset_id` → `datasetId`). The
+  TypeScript type is unchanged; the wire now matches it.
+* **Two unit tests pin the payload** (`circle_arrives_with_the_camel_case_radius`,
+  `polygon_arrives_as_lon_lat_pairs`): the window's circle and ring JSON must deserialize. The browser
+  demo never crosses this boundary, which is why no front-end test could have caught it.
+* **Version 0.1.5**, so the fix can ship: the same tag-driven Windows workflow builds it.
+
+**Verified:** a standalone crate with the same serde (1.0.229) reproduces `AreaDto` exactly — the
+camelCase circle parses with `radius_m = 1609.344`, the ring parses as three points, and the old
+snake_case key is now rejected; `npx tsc --noEmit` and `npm run build` clean, `npx vitest run`
+**82 passed**.
+
+**Not verified locally:** the shell still cannot be compiled here (no GTK/WebKit headers), so the Rust
+change is checked by the Windows CI job (`cargo check --all-targets`, which compiles the new tests) and
+by the tag build. The fix itself has not been exercised by saving a KMZ in the app — that needs Windows.
