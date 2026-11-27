@@ -1590,8 +1590,17 @@ export default function App() {
               {addrAttribution !== null && (
                 <p className="attribution">{addrAttribution}</p>
               )}
+              {/* One disclosure holds every typed-centre field, so the panel is
+                  the click-and-go path an occasional user needs: search or
+                  click the map, pick a size, export. The numbers a surveyor
+                  wants live here, one click away, still reading the centre
+                  out in the summary. */}
+              <details className="exact">
+                <summary>
+                  Type the centre — {center[1].toFixed(5)}, {center[0].toFixed(5)}
+                </summary>
               <label>
-                Paste coordinates
+                Latitude, longitude
                 <div className="coord-row">
                   <input
                     type="text"
@@ -1619,12 +1628,6 @@ export default function App() {
                   {coordError}
                 </p>
               )}
-              {/* The numbers stay one click away; the summary already reads
-                  them out, so the panel does not spend 80 px on two inputs. */}
-              <details className="exact">
-                <summary>
-                  Exact centre — {center[1].toFixed(5)}, {center[0].toFixed(5)}
-                </summary>
                 <div className="grid2">
                   <label>
                     Longitude (°)
@@ -1683,14 +1686,14 @@ export default function App() {
                     type="number"
                     min={10}
                     step="any"
+                    aria-label="Radius in metres"
                     value={Number(radius.toFixed(1))}
                     onChange={(e) => setRadius(Number(e.target.value))}
                   />
+                  <span className="unit">m</span>
                 </div>
               </label>
-              <p className="hint">
-                Click the map to move the centre. Tab to the map and the arrow keys pan it.
-              </p>
+              <p className="hint">Click the map to move the centre.</p>
             </>
           ) : (
             <>
@@ -1730,11 +1733,11 @@ export default function App() {
               place the area is described, so it sits at the end of it. */}
           <label className="check">
             <input type="checkbox" checked={clip} onChange={(e) => setClip(e.target.checked)} />
-            Cut geometry to the area
+            Trim features at the edge
           </label>
           {clip && (
             <p className="hint">
-              Crossing features are cut to the edge.
+              Features crossing the edge are trimmed.
               {mode === "draw" ? " A drawn area must be convex." : ""}
             </p>
           )}
@@ -2198,7 +2201,7 @@ export default function App() {
             <header className="explorer-head">
               <input
                 type="search"
-                placeholder="Filter name, description or folder"
+                placeholder="Filter features"
                 aria-label="Filter features"
                 value={exploreText}
                 onChange={(e) => {
@@ -2473,18 +2476,40 @@ export default function App() {
             area. Bottom-left keeps it clear of the inspector (top right), the
             explorer (bottom, which sits above it) and the corner you place a
             first point in. */}
-        <div className="basemap-switch" role="group" aria-label="Base map">
-          {BASEMAP_OPTIONS.map((option) => (
-            <button
-              key={option.id}
-              className={basemap === option.id ? "map-seg on" : "map-seg"}
-              aria-pressed={basemap === option.id}
-              title={option.hint}
-              onClick={() => setBasemap(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
+        <div className="basemap-switch" role="group" aria-label="Map controls">
+          <div className="map-seg-set" role="group" aria-label="Base map">
+            {BASEMAP_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                className={basemap === option.id ? "map-seg on" : "map-seg"}
+                aria-pressed={basemap === option.id}
+                title={option.hint}
+                onClick={() => setBasemap(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          {/* Wheel and pinch zoom are invisible affordances. Two buttons are
+              not, and they ride in this cluster so they inherit its placement
+              rather than needing a corner of their own. */}
+          <span className="chip-rule" aria-hidden="true" />
+          <button
+            className="map-seg zoom"
+            aria-label="Zoom in"
+            title="Zoom in"
+            onClick={() => map.current?.zoomIn({ duration: 250 })}
+          >
+            +
+          </button>
+          <button
+            className="map-seg zoom"
+            aria-label="Zoom out"
+            title="Zoom out"
+            onClick={() => map.current?.zoomOut({ duration: 250 })}
+          >
+            −
+          </button>
         </div>
         {!isDesktop && (
           <div className="map-notes">

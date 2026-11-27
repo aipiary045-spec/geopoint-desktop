@@ -972,3 +972,55 @@ cursor stayed a grab hand until the click. Radius mode now runs `queryRenderedFe
 and shows a pointer cursor over a feature, skipping the test mid-drag so a pan keeps its grabbing
 cursor and skipping it while the draw tool owns the cursor. It is the same query the click already
 runs, just at the position under the pointer.
+
+## ADR-028 — Sized for an occasional user, not a power user
+
+**Context.** The app is used by an older gentleman with limited computer experience. The
+Field-sheet rebuild was tuned for someone who reads a 11.5 px label without leaning in, and
+that assumption was wrong: the sheet carried a 13 px body and most labels between 10.5 and
+12.5 px, controls around 30 px tall, a checkbox the size of a pinhead, and four separate ways
+to set the centre — address, typed pair, exact degrees, and clicking the map. Nothing was
+broken for a power user; all of it was work for the person this was built for.
+
+**Decision.** Legibility and one-path-at-a-time over density:
+
+* **A type floor.** The whole sheet moved up one step: body 13 → 15 px, labels 11.5 → 13.5,
+  hints 11.5 → 13, table rows 11.5 → 13.5, headings 12 → 14, the wordmark 16 → 18. Nothing
+  in the panel is smaller than 12.5 px any more. The collar's figures stay the smallest text
+  on screen (12.5 px mono) because they are a readout, not an instruction.
+* **Control targets.** Inputs, segments and buttons went to roughly 40 px tall (padding 7 → 10),
+  the radius thumb from 12 to 20 px on a 3 px track, the checkbox to 18 px, the base-map chip
+  from 35 to 42 px. The panel column grew 316 → 344 px to hold the larger text without wrapping
+  every label.
+* **One path, the rest one click away.** The typed latitude/longitude pair and the two exact-degree
+  fields now share a single disclosure that still reads the centre out in its summary
+  ("Type the centre — 53.40000, -1.50000"). The visible order is now: pick radius or draw, search
+  or click the map, pick a size, export. That also paid for the larger type inside a panel that
+  was already full.
+* **Words.** "Cut geometry to the area" → "Trim features at the edge", "Crossing features are cut
+  to the edge" → "Features crossing the edge are trimmed", the keyboard-panning sentence is gone
+  (it answered a question nobody asked and made the map sound harder than it is).
+* **Zoom buttons.** Wheel and pinch zoom are invisible affordances. Two 38 × 36 px buttons sit at
+  the right end of the base-map chip, behind a hairline, because every map corner is already
+  claimed by a panel at some width — riding in the existing cluster inherits its placement and
+  needed no new collision rules.
+* **The radius box says what it is.** The label reads "Radius 2.00 km" while the box beside the
+  slider counts metres, so it now carries a visible "m" and an "in metres" accessible name.
+* **A taller map in narrow windows.** The stacked layout went from 44 vh to 52 vh of map; at
+  44 vh a 745 px window left 250 px of map, which is barely a map once the chip and an open
+  feature sit on it.
+
+**Consequences.** The area tab still fits 1366 × 768 exactly (no scroll), and the Library tab still
+scrolls when it is long. The sheet is no longer dense enough to show every control at once — that
+is the point of the disclosure, and the summary keeps the hidden values visible. Denser chrome had
+to give way: the collar's figure line stayed at 12.5 px rather than growing with the rest.
+
+**Verified** with the dev server in the cloud browser at 1366 × 768, 1024 × 768, 800 × 900 and
+384 × 745, explorer open and a table row clicked: no overlap between the base-map chip, the
+explorer, the inspector, the attribution and the demo note at any size, the page width equals
+the viewport at every size, and the active tab scrolls by 0 px at 1366/1024/800. Zoom buttons
+moved the scale label from 1 km to 500 m at 1366 and 2 km → 1 km → 500 m → 200 m at 384.
+`npm run build` clean, `npx vitest run` **88 passed**.
+
+**Not verified:** the Tauri window (Chromium preview only), and any real use by the intended
+user — the sizes here are argued from standards, not from watching him work.

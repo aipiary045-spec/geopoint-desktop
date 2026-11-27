@@ -2559,3 +2559,30 @@ cursor at the other 90, so the cursor follows the feature, not the map. `npm run
 
 **Not verified:** the Tauri window (Chromium preview only), and whether the pale style reads well on
 a dimmed laptop screen outdoors.
+
+### 2026-11-27 (sized for the actual user) — bigger type, bigger targets, fewer visible controls
+
+Context from the owner: the app is used by an older gentleman with limited computer experience.
+That reframes the Field-sheet density as a defect rather than a style.
+
+**Changed:**
+
+* **`src/styles.css`** — the type scale moved up one step everywhere (body 13 → 15 px, labels
+  11.5 → 13.5, hints → 13, table rows → 13.5, headings → 14, no panel text below 12.5 px);
+  inputs/segments/buttons to ~40 px tall; radius thumb 12 → 20 px on a 3 px track; checkbox
+  18 px; base-map chip 35 → 42 px; panel column 316 → 344 px; map row 44 vh → 52 vh in the
+  stacked layout; the explorer's bottom offset 48 → 58 px (94 in narrow layouts) to clear the
+  taller chip; the demo note hides at ≤1119 px while the inspector owns that corner.
+* **`src/App.tsx`** — the typed coordinate pair and the exact-degree fields share one
+  disclosure that reads the centre out in its summary; "Cut geometry to the area" →
+  "Trim features at the edge" and its hint rewritten; the keyboard-panning sentence removed;
+  zoom −/+ buttons added to the base-map chip behind a hairline; the radius number box now
+  carries a visible "m"; the explorer's filter placeholder shortened so it no longer clips.
+
+**Verified** at 1366 × 768, 1024 × 768, 800 × 900 and 384 × 745 with the explorer open and a
+row clicked: no overlapping pairs between chip, explorer, inspector, attribution and note; page
+width equals viewport; active tab scrolls 0 px at the three larger sizes and 294 px at 384
+(the taller map costs panel height there). Zoom moves the scale label as expected. Build clean,
+88 tests pass. Screenshots: `final-1366.png`, `final-1024.png`, `final-800.png`, `final-384.png`.
+
+**Not verified:** the Tauri window, and real use by the intended user rather than by measurement.
