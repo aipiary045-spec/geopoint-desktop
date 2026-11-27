@@ -95,7 +95,11 @@ type Basemap = "street" | "satellite" | "offline";
  * that covers commercial use (Stadia's Alidade Satellite, MapTiler) costs an API
  * key and a paid plan; that swap is this one URL, plus the host in the Tauri CSP.
  */
-const STREET_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+/* Positron, not Liberty: Liberty draws coloured roads, land use and dense
+   labels, which is exactly what fights a 1.7 px ink line on top of it. Positron
+   keeps roads and labels pale and lets the data be the loudest thing on screen.
+   `bright`, `liberty` and `dark` are the same URL with a different last word. */
+const STREET_STYLE = "https://tiles.openfreemap.org/styles/positron";
 
 const SATELLITE_ATTRIBUTION =
   "Sentinel-2 cloudless by EOX IT Services GmbH (contains modified Copernicus Sentinel data)";
@@ -677,6 +681,21 @@ export default function App() {
       // MapLibre keeps its own grab and grabbing cursors; a handle is the only
       // thing that changes it in draw mode.
       m.getCanvas().style.cursor = vertexAt(m, e.point) !== null ? "pointer" : "";
+    });
+
+    // Radius mode: a placemark under the pointer opens the inspector, and
+    // nothing said so — the cursor stayed a grab hand right up to the click.
+    // `queryRenderedFeatures` at a point only tests the tiles already drawn, so
+    // this is the same cost as the click it advertises.
+    m.on("mousemove", (e) => {
+      if (modeRef.current === "draw") return;
+      // Mid-drag the map owns the cursor: it is grabbing, not offering a click.
+      if (e.originalEvent.buttons !== 0) return;
+      if (!m.getLayer("features-fill")) return;
+      const hit = m.queryRenderedFeatures(e.point, {
+        layers: ["features-points", "features-line", "features-fill"],
+      });
+      m.getCanvas().style.cursor = hit.length > 0 ? "pointer" : "";
     });
 
     // A corner drag and a trace both borrow the drag, so whichever ends them

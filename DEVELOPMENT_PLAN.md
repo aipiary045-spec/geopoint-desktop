@@ -2537,3 +2537,25 @@ inspector is 155 px tall and scrolls internally with the chip and attribution cl
 
 **Not verified:** the Tauri window (Chromium preview only), and the table's own horizontal scroll at
 384–900 px, which is by design but cramped.
+
+### 2026-11-27 (positron) — a quieter street map, and a cursor over clickable features
+
+**Changed** (`src/App.tsx`):
+
+* **Street is Positron, not Liberty.** Liberty's orange roads, land-use tints and dense labels were
+  what the ink overlay had to be read against; Positron keeps the roads and labels and drains them to
+  pale greys, so the features and the area ring are the loudest marks on the map. Satellite and
+  offline are unchanged, and the style is still one constant.
+* **Radius mode shows a pointer over a feature.** Clicking a placemark opens the inspector and nothing
+  said so — the cursor stayed a grab hand. The handler queries the already-rendered features at the
+  pointer, stays out of the way while a button is held (a pan keeps its grabbing cursor) and while
+  the draw tool owns the cursor.
+
+**Verified** in the cloud browser at 1366×768, dev server, street base map: the map renders pale roads
+with labels and the green features, magenta ring and wash sit clearly on top; hovering a 12×8 grid of
+points across the map produced `pointer` at 6 of 96 samples over features and the CSS default grab
+cursor at the other 90, so the cursor follows the feature, not the map. `npm run build` clean,
+`npx vitest run` **88 passed**. Screenshot: `positron.png`.
+
+**Not verified:** the Tauri window (Chromium preview only), and whether the pale style reads well on
+a dimmed laptop screen outdoors.

@@ -959,3 +959,16 @@ map container, because CSS cannot otherwise ask whether a floating panel is open
 **Verified** at 384×745, 384×900, 768×1024, 900×700 and 1366×768, with the explorer open and a row
 clicked: `document.scrollWidth` equals the viewport at every size, and every pairwise intersection
 between the chip, the explorer, the inspector and the attribution control is empty.
+
+**Legibility addendum.** The street base map moved from OpenFreeMap's **Liberty** to its **Positron**.
+Liberty is a coloured general-purpose map — orange roads, strong land-use tints, dense labels — and
+those are exactly the things a 1.7 px ink line has to be read against. Positron keeps the roads and
+labels but drains them to pale greys, so the features, the magenta ring and its wash are the loudest
+marks on the map, which is what a data overlay needs. Both are the same URL with a different last
+word, so `bright`, `liberty` and `dark` are one constant away if the preference changes.
+
+**Hover addendum.** A placemark could be clicked to open the inspector and nothing said so: the
+cursor stayed a grab hand until the click. Radius mode now runs `queryRenderedFeatures` at the pointer
+and shows a pointer cursor over a feature, skipping the test mid-drag so a pan keeps its grabbing
+cursor and skipping it while the draw tool owns the cursor. It is the same query the click already
+runs, just at the position under the pointer.
