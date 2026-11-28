@@ -2955,3 +2955,38 @@ later change. One extra render per base-map switch, at the same value.
 
 **Not verified:** the session round trip itself — the browser demo has no session backend — and the
 offline-start case the change is for, which needs a Windows run with the network disabled at launch.
+
+### 2026-11-28 (search) — the address half failing in a sentence
+
+The Find box answers from two places: the open KMZ, read from disk, and an address geocoder, which
+needs the network. When the geocoder could not answer, the panel printed the provider's own text —
+`error sending request for url (https://nominatim…): error trying to connect: dns error: failed to look
+up address information: Name or service not known` — which neither names the part that failed nor the
+part that still works, and buried the KMZ hits under it.
+
+**Changed (`src/App.tsx`):**
+
+* The address call is caught on its own, so its failure cannot take the KMZ results with it.
+  `addressNotice()` turns the failure into one sentence that says what still works: with KMZ hits on
+  screen, *"…The names found in this KMZ, above, are unaffected."*; without them, *"Names in the open
+  KMZ still work without one: clear this box and search for a pad, pipeline or site."*
+* A 429 / rate-limited answer is told apart from an unreachable one: *"did not answer this time — try
+  again in a moment"* instead of blaming the connection.
+* The provider's raw text is appended to the session's Messages log, so it is not lost for whoever has
+  to diagnose it, and it never appears in the panel.
+* The notice is withdrawn when the text changes or the box is emptied, like the nothing-matches message.
+
+**Verified** against a stubbed desktop backend in the Chromium preview (`__TAURI_INTERNALS__` faked so
+`isDesktop` is true; `search_address` rejecting):
+
+* DNS failure with one KMZ hit: the hit stays ("Well 12 pad"), the notice reads *"Addresses need a
+  connection, and that lookup did not go through. The names found in this KMZ, above, are unaffected."*,
+  no provider text anywhere in `#pane-area`, and the raw error is in the Messages log.
+* 429 with no hits: *"The address service did not answer this time — try again in a moment. Names in the
+  open KMZ still work without one: clear this box and search for a pad, pipeline or site."*
+* Emptying the box removes the notice; no console or page errors in either run.
+
+Also `tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
+
+**Not verified:** a real dropped connection on Windows — the stub exercises the message path, not the
+transport — and the KMZ-only search offline against the real file.

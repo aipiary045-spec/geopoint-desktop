@@ -4,6 +4,7 @@ import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   AddressResult,
+  AddressSearch,
   AreaSpec,
   Dataset,
   Diagnostics,
@@ -443,6 +444,27 @@ function useNumberField(
 
 
 
+/**
+ * What to say when the address half of the search cannot answer.
+ *
+ * The address lookup is the only part of this window that needs a connection;
+ * the names in the open KMZ are read from disk. So the message names the part
+ * that failed and the part that still works, because "request failed: error
+ * sending request for url" tells a reader nothing and hides the fact that their
+ * search can still succeed.
+ */
+function addressNotice(raw: string, kmzHits: number): string {
+  // The provider's reasons are worth telling apart: busy is not offline.
+  const busy = /\b429\b|rate.?limit|too many|busy/i.test(raw);
+  const fallback =
+    kmzHits > 0
+      ? " The names found in this KMZ, above, are unaffected."
+      : " Names in the open KMZ still work without one: clear this box and search for a pad, pipeline or site.";
+  return busy
+    ? `The address service did not answer this time — try again in a moment.${fallback}`
+    : `Addresses need a connection, and that lookup did not go through.${fallback}`;
+}
+
 /** The corner handle under a point, in a box wide enough for a trackpad. */
 function vertexAt(m: maplibregl.Map, point: maplibregl.Point): number | null {
   if (!m.getLayer("vertices")) return null;
@@ -539,6 +561,9 @@ export default function App() {
   // The text that found nothing anywhere, so the panel can say so instead of
   // staying silent; null until a search has come up empty.
   const [addrEmpty, setAddrEmpty] = useState<string | null>(null);
+  // Why the address half could not answer, in words a person can act on rather
+  // than the provider's own error text.
+  const [addrNotice, setAddrNotice] = useState<string | null>(null);
   const [addrAttribution, setAddrAttribution] = useState<string | null>(null);
   const [addrError, setAddrError] = useState<string | null>(null);
   const [addrBusy, setAddrBusy] = useState(false);
@@ -561,6 +586,7 @@ export default function App() {
     setAddrAttribution(null);
     setAddrEmpty(null);
     setAddrError(null);
+    setAddrNotice(null);
   }, []);
   const [storage, setStorage] = useState<Storage | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -1670,6 +1696,7 @@ export default function App() {
     setAddrBusy(true);
     setAddrError(null);
     setAddrEmpty(null);
+    setAddrNotice(null);
     setFeatureHits([]);
     setAddrResults([]);
     setAddrAttribution(null);
@@ -1693,7 +1720,22 @@ export default function App() {
         setAddrEmpty(inKmz.length === 0 ? text : null);
         return;
       }
-      const found = await searchAddress(text, 5);
+      // The address half is the only part of this that needs a connection, so
+      // its failure cannot be allowed to take the KMZ results with it — and the
+      // provider's own text is not something a reader can do anything with.
+      let found: AddressSearch | null = null;
+      try {
+        found = await searchAddress(text, 5);
+      } catch (e) {
+        if (searchText.current !== text) return;
+        const raw = e instanceof Error ? e.message : String(e);
+        setAddrNotice(addressNotice(raw, inKmz.length));
+        // The sentence is for the reader; what the provider actually said goes
+        // to the session log, where someone fixing it can still find it.
+        const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        setLog((prev) => [{ at, text: `Address lookup failed: ${raw}` }, ...prev].slice(0, 20));
+      }
+      if (found === null) return;
       if (searchText.current !== text) return;
       setAddrResults(found.results);
       setAddrAttribution(found.attribution);
@@ -1952,8 +1994,13 @@ export default function App() {
                   setAddrText(text);
                   // An emptied box has no result to show: the list is about the
                   // text that produced it.
-                  if (text.trim() === "") clearSearch();
-                  else setAddrEmpty(null);
+                  if (text.trim() === "") {
+                    clearSearch();
+                  } else {
+                    // A message about the old text is about the old text.
+                    setAddrEmpty(null);
+                    setAddrNotice(null);
+                  }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") void findPlace();
@@ -1978,6 +2025,11 @@ export default function App() {
             <p className="coord-error" role="alert">
               Nothing in this KMZ and no address matches “{addrEmpty}”. Check the spelling, or click
               the place on the map.
+            </p>
+          )}
+          {addrNotice !== null && (
+            <p className="coord-error" role="status">
+              {addrNotice}
             </p>
           )}
           {featureHits.length > 0 && (
