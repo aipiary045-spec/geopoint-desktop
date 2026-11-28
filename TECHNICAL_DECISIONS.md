@@ -1309,3 +1309,24 @@ table's switch sits in the map's own cluster, and nothing is a link to a panel s
 The table is one chip less discoverable than a labelled link on a list page — accepted, because
 it is now one click from the map it describes and the chip carries a tooltip; the alternative
 was two ways in, which the panel already rejected once for search.
+
+## ADR-035 — A control that opens something is not a segment
+
+**Status:** accepted, 2026-11-28.
+
+The `Feature list` switch was a segment in the base-map pill and took the same dark fill when open as
+the selected base map. One look for two states: "the map draws satellite" and "a table is open over
+the map" were indistinguishable at a glance, and the second read as a fourth base map that cannot
+exist.
+
+**Decision.** Segments pick one value from a set (Satellite / Street / Offline) and are drawn as
+tinted fills inside one pill. A control that opens a panel is its own chip, beside the set rather than
+inside it, and says so: a mark, a caret pointing at where the panel appears, and a ring instead of a
+fill for its open state. `aria-expanded` + `aria-controls` describe it; `aria-pressed` never did.
+The disabled case follows the same rule — the chip keeps its place so the cluster does not move, and
+its tooltip names the missing precondition instead of describing what it would do.
+
+**Consequences.** The bottom-left cluster is two objects, 405 px wide at the app's 960 px minimum
+window (measured in the preview, not assumed). A future map action — a legend, a measuring tool —
+joins the action side of the gap rather than the pill, and has to keep the shared 39 px height, since
+the floating explorer's clearance is written against it.

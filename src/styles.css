@@ -514,21 +514,31 @@ input[type="text"].area-name { font-size: 13px; }
 .collar-warn { color: var(--warn); }
 .collar-base { color: var(--ink-muted); white-space: nowrap; }
 
-/* The base-map switch, floating on the map. It carries its own paper ground and
-   a shadow because it sits over imagery as often as over paper, and it is small
-   enough that it reads as part of the sheet rather than as a dialog. */
+/* The map's controls, floating on the map. Two chips, not one: the feature list
+   opens a panel and the rest chooses what the map draws, and a reader should not
+   have to work out which segment is which from how dark it is. Each chip carries
+   its own paper ground and shadow, because both sit over imagery as often as
+   over paper. */
 .basemap-switch {
   position: absolute;
   left: 10px;
   bottom: 10px;
   z-index: 3;
   display: flex;
-  gap: 2px;
-  padding: 2px;
+  align-items: stretch;
+  gap: 8px;
+}
+.map-pill,
+.map-action {
   background: rgba(246, 247, 243, 0.94);
   border: 1px solid var(--rule-strong);
   border-radius: 6px;
   box-shadow: 0 6px 18px rgba(22, 27, 26, 0.18);
+}
+.map-pill {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
 }
 .map-seg {
   border: 0;
@@ -545,11 +555,52 @@ input[type="text"].area-name { font-size: 13px; }
 }
 .map-seg:hover:not(.on) { color: var(--ink); background: rgba(22, 27, 26, 0.06); }
 .map-seg.on { background: var(--ink); color: var(--paper); }
-/* Without a KMZ there is no list to open: the chip stays in place so the cluster
-   does not jump about, but it says why it is unavailable. */
-.map-seg:disabled { opacity: 0.45; cursor: not-allowed; }
-.map-seg:disabled:hover { background: transparent; color: var(--ink-dim); }
 .map-seg-set { display: flex; gap: 2px; }
+
+/* The one control here that opens something, so it is drawn as a button rather
+   than a segment: a list mark, the words, and a caret that points at where the
+   panel will appear. It used to share the pill and turn the same dark fill as
+   the active base map, which read as a fourth base map being selected. */
+.map-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 11px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.map-action-mark { width: 13px; height: 13px; flex: none; fill: currentColor; }
+.map-action-caret {
+  width: 0;
+  height: 0;
+  flex: none;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-top: 5px solid currentColor;
+  transition: transform 120ms ease;
+}
+.map-action.on .map-action-caret { transform: rotate(180deg); }
+.map-action:hover:not(.on) { background: var(--paper); }
+/* Open is a ring and an upturned caret, never the ink fill: this chip reports a
+   panel, it does not select a base map. */
+.map-action.on {
+  background: var(--paper);
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink), 0 6px 18px rgba(22, 27, 26, 0.18);
+}
+/* Without a KMZ there is no list to open: the chip keeps its place so the
+   cluster does not jump, and it says why it is unavailable. */
+.map-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: rgba(246, 247, 243, 0.94);
+  border-color: var(--rule);
+  box-shadow: none;
+}
 /* A hairline inside the chip: base maps on one side, zoom on the other. */
 .chip-rule { width: 1px; align-self: stretch; margin: 3px 3px; background: var(--rule-strong); }
 .map-seg.zoom {

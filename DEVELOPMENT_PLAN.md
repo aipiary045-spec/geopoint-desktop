@@ -3050,3 +3050,45 @@ unpresses; Files reads KMZ files → Saved areas → one disclosure; no page err
 overflow at any of the three sizes.
 
 `tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
+
+### 2026-11-28 (map controls) — an action chip is not a fourth base map
+
+The `Feature list` switch was a segment inside the same pill as Satellite / Street / Offline, and its
+open state was the same dark fill as the selected base map. Both are true statements about state, and
+neither read as a different kind of control: the map looked like it was drawing satellite *and*
+"feature list".
+
+* It is now its own chip, 8 px to the left of the base-map pill, with a list mark, the words and a
+  caret that points down while the table is closed and up while it is open.
+* Its open state is a paper fill with an ink ring and the upturned caret, never the ink fill: the chip
+  reports a panel, it does not select a base map. `aria-pressed` became `aria-expanded` with
+  `aria-controls="feature-explorer"`, which is what a disclosure is.
+* The two chips keep one height (the action stretches to the pill, 39 px), so the explorer's 10 px
+  clearance above the cluster and the narrow-window `bottom: 66 px` rule still measure the same edge.
+
+The two states the browser demo cannot reach were then exercised with a stubbed desktop backend
+(`__TAURI_INTERNALS__` present with an empty `list_datasets`, so `isDesktop` is true and the library is
+empty):
+
+* **No KMZ open.** The chip keeps its place but is disabled — 45 %, no shadow — and its tooltip says
+  why ("Open a KMZ first: this lists the features in the file that is open.") instead of promising a
+  table. The panel reads `Nothing open / no KMZ yet / Import one to begin` with `Open` jumping to
+  Files, the collar says `Import a KMZ to begin` beside a disabled Export, and the line under the
+  search stops promising the KMZ half: "No KMZ is open, so this looks in addresses only." Opening a
+  file later cannot inherit a table nobody asked for — `exploreOpen` is reset when the selection goes.
+* **Empty KMZ-files list.** `KMZ files / Nothing open yet. Use Import KMZ… at the top of this window to
+  open the file you were sent.` sits above Saved areas and the settings disclosure, which is why the
+  one import button stays in the header rather than being repeated in the empty pane.
+
+**Verified** in the preview. At 1366 × 768: chip 120 × 39, pill 277 × 39, gap 8 px; the open chip
+computes to paper plus an inset ink ring while `Satellite` keeps the ink fill; Enter opens and Escape
+closes it with focus left on the chip; the explorer opens 370 px tall over the map. At 910 × 512: the
+cluster is 405 px wide, 11 px clear of the explorer and above the two-line attribution. At 720 × 900:
+32 px above the attribution. No horizontal overflow at any of the three sizes. The no-KMZ and
+empty-list states above were read at 1366 × 768 and 910 × 512 from the stub, with no page errors.
+
+`tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
+
+**Not verified.** A real empty library in Windows/WebView2 — the stub is the browser's, not the
+packaged window's. The disabled chip explains itself on hover; a reader who never hovers has the
+greyed chip and the panel's own sentence, which is the intended fallback and not a tested one.

@@ -1220,6 +1220,9 @@ export default function App() {
   useEffect(() => {
     if (selected === null) {
       lastSelected.current = null;
+      // A table of a file that is no longer open has nothing to show, and
+      // re-appearing when another file is opened was never asked for.
+      setExploreOpen(false);
       return;
     }
     selectedRef.current = selected;
@@ -2068,7 +2071,11 @@ export default function App() {
               )}
             </div>
           </label>
-          <p className="hint">Looks in this KMZ first, then in addresses.</p>
+          <p className="hint">
+            {current
+              ? "Looks in this KMZ first, then in addresses."
+              : "No KMZ is open, so this looks in addresses only."}
+          </p>
           {addrError !== null && (
             <p className="coord-error" role="alert">
               {addrError}
@@ -2677,7 +2684,7 @@ export default function App() {
         >
         <div className="map-canvas" ref={container} />
         {exploreOpen && selected !== null && (
-          <section className="explorer" aria-label="Feature list">
+          <section className="explorer" id="feature-explorer" aria-label="Feature list">
             <header className="explorer-head">
               <input
                 type="search"
@@ -2963,50 +2970,76 @@ export default function App() {
         <div className="basemap-switch" role="group" aria-label="Map controls">
           {/* The table of every feature is about the map, so its switch rides on
               the map. It used to be an "Open" link on the Files tab, two steps
-              away from the panel it draws. */}
+              away from the panel it draws.
+
+              It is an action, not a base map, so it gets its own chip beside
+              the pill: as a segment inside it, with the same dark fill when
+              open, it read as a fourth base map being selected. */}
           <button
-            className={exploreOpen && selected !== null ? "map-seg on" : "map-seg"}
-            aria-pressed={exploreOpen && selected !== null}
+            className={exploreOpen && selected !== null ? "map-action on" : "map-action"}
+            aria-expanded={exploreOpen && selected !== null}
+            aria-controls="feature-explorer"
             disabled={selected === null}
-            title="Every feature in this KMZ, in a table over the map. Browsing never writes anything."
+            title={
+              selected === null
+                ? "Open a KMZ first: this lists the features in the file that is open."
+                : exploreOpen
+                  ? "Put the table away and go back to the map."
+                  : "Every feature in this KMZ, in a table over the map. Browsing never writes anything."
+            }
             onClick={() => setExploreOpen((open) => !open)}
           >
+            <svg
+              className="map-action-mark"
+              viewBox="0 0 14 14"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <circle cx="2" cy="3" r="1.1" />
+              <circle cx="2" cy="7" r="1.1" />
+              <circle cx="2" cy="11" r="1.1" />
+              <rect x="5.5" y="2.3" width="8.5" height="1.4" rx="0.7" />
+              <rect x="5.5" y="6.3" width="8.5" height="1.4" rx="0.7" />
+              <rect x="5.5" y="10.3" width="8.5" height="1.4" rx="0.7" />
+            </svg>
             Feature list
+            <span className="map-action-caret" aria-hidden="true" />
           </button>
-          <span className="chip-rule" aria-hidden="true" />
-          <div className="map-seg-set" role="group" aria-label="Base map">
-            {BASEMAP_OPTIONS.map((option) => (
-              <button
-                key={option.id}
-                className={basemap === option.id ? "map-seg on" : "map-seg"}
-                aria-pressed={basemap === option.id}
-                title={option.hint}
-                onClick={() => setBasemap(option.id)}
-              >
-                {option.label}
-              </button>
-            ))}
+          <div className="map-pill" role="group" aria-label="Base map and zoom">
+            <div className="map-seg-set" role="group" aria-label="Base map">
+              {BASEMAP_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  className={basemap === option.id ? "map-seg on" : "map-seg"}
+                  aria-pressed={basemap === option.id}
+                  title={option.hint}
+                  onClick={() => setBasemap(option.id)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            {/* Wheel and pinch zoom are invisible affordances. Two buttons are
+                not, and they ride in this cluster so they inherit its placement
+                rather than needing a corner of their own. */}
+            <span className="chip-rule" aria-hidden="true" />
+            <button
+              className="map-seg zoom"
+              aria-label="Zoom in"
+              title="Zoom in"
+              onClick={() => map.current?.zoomIn({ duration: 250 })}
+            >
+              +
+            </button>
+            <button
+              className="map-seg zoom"
+              aria-label="Zoom out"
+              title="Zoom out"
+              onClick={() => map.current?.zoomOut({ duration: 250 })}
+            >
+              −
+            </button>
           </div>
-          {/* Wheel and pinch zoom are invisible affordances. Two buttons are
-              not, and they ride in this cluster so they inherit its placement
-              rather than needing a corner of their own. */}
-          <span className="chip-rule" aria-hidden="true" />
-          <button
-            className="map-seg zoom"
-            aria-label="Zoom in"
-            title="Zoom in"
-            onClick={() => map.current?.zoomIn({ duration: 250 })}
-          >
-            +
-          </button>
-          <button
-            className="map-seg zoom"
-            aria-label="Zoom out"
-            title="Zoom out"
-            onClick={() => map.current?.zoomOut({ duration: 250 })}
-          >
-            −
-          </button>
         </div>
         {!isDesktop && (
           <div className="map-notes">
