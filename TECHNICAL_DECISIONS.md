@@ -1434,3 +1434,37 @@ all the way round`) appears in that state, next to the switch it belongs to.
 accepted, because a reader who toggles it is owed the sentence either way. Any future option that
 changes the output (`keep the folder structure`, `include styles`) follows the same shape: label,
 both outcomes, state-specific caveat.
+
+## ADR-040 — One name per idea, and the reader's name for it
+
+**Status:** accepted, 2026-11-28.
+
+The window had been rewritten around the person cutting an area, but the explorer, the inspector and
+the setup disclosure still spoke the index's language: `Feature`, `KML id`, `Document order`,
+`Original markup`, `Attributes`, `Geometry type`, `Polygon`, `unsupported`, `index`, `stored
+originals`, `WebView2`. A reader who has never seen a KML met four vocabularies for one thing
+(feature, geometry, placemark, item) and two for the same idea in different places (`stored
+originals` for the KMZ the app keeps).
+
+**Decision.** Each idea has one name, and it is the name the readout already uses.
+
+* The things in a KMZ are **features** — the count in the collar, the key, the table and the panel
+  all say so, and the inspector's bare `Feature` heading (which carried no information of its own)
+  is now `Selected`.
+* Types are named as the collar tallies them: `Area`, `Line`, `Point` — never the KML geometry names.
+  The raw value stays the option's value, so filtering and sorting are unchanged.
+* Storage says what it holds: `Search data` and `saved KMZ files`, not `index` and `originals`.
+* A value the app could not read is `not read`, not `unsupported`.
+* Text taken verbatim from the file is `The KML text for this place`, not `markup`; the raw name
+  `KML id` becomes `ID in the file`.
+* Setup is `Settings, messages, health check`, and the built-in browser is called that, not WebView2.
+* One point is written one way: latitude first, everywhere (the inspector used to print longitude
+  first while the panel printed latitude first).
+
+**Consequences.** Any new surface has to pick its noun from this list rather than from the Rust
+types; a type the app has not met before is printed as the file wrote it rather than guessed at.
+`plainType()` is the single place where a geometry name becomes a reader's word, so the table, the
+filter and the inspector cannot drift apart again.
+
+**Not verified.** Windows/WebView2; and two of the strings (`The KML text for this place`,
+`Details from the file`) are not reachable in the browser demo, whose features carry no markup.

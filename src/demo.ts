@@ -385,7 +385,7 @@ addArea(
 const DEMO_FEATURES: readonly DemoFeature[] = features;
 const DEMO_BOUNDS = bboxOf(DEMO_FEATURES.flatMap((f) => positionsOf(f.geometry)));
 
-export const demoDatasetName = "Sample dataset (fictional)";
+export const demoDatasetName = "Sample KMZ (fictional)";
 export const demoDatasetId = 1;
 
 export function demoDatasets(): Dataset[] {

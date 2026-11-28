@@ -215,6 +215,20 @@ const tally = (n: number, one: string, many: string): string =>
   `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /**
+ * The geometry names the KML uses, in the words the readouts already use.
+ * `Polygon` is a mapping word; the collar says "4 areas / 5 lines / 1 point",
+ * and the table, the filter and the inspector should not disagree with it.
+ */
+const plainType = (kind: string | null | undefined): string => {
+  if (!kind) return "—";
+  const k = kind.toLowerCase();
+  if (k.includes("polygon")) return "Area";
+  if (k.includes("line") || k.includes("track")) return "Line";
+  if (k.includes("point")) return "Point";
+  return kind;
+};
+
+/**
  * Area centroid of a closed ring, in the same lon/lat as the ring.
  *
  * A ring's middle vertex is a corner, not its middle: a pad's label would sit
@@ -2499,7 +2513,7 @@ export default function App() {
             <h2>KMZ files</h2>
             {storage && (
               <p className="hint">
-                Index {formatBytes(storage.index_bytes)} · stored originals{" "}
+                Search data {formatBytes(storage.index_bytes)} · saved KMZ files{" "}
                 {formatBytes(storage.originals_bytes)}
               </p>
             )}
@@ -2514,7 +2528,7 @@ export default function App() {
                     <span>
                       {d.features.toLocaleString()} features · {d.folders} folders
                       {d.archive_bytes > 0 && ` · ${formatBytes(d.archive_bytes)}`}
-                      {d.unsupported.length > 0 && ` · ${d.unsupported.length} unsupported`}
+                      {d.unsupported.length > 0 && ` · ${d.unsupported.length} not read`}
                     </span>
                   </button>
                   {isDesktop && (
@@ -2548,13 +2562,20 @@ export default function App() {
               className="ghost"
               onClick={() => void onSaveArea()}
               disabled={!isDesktop || selected === null || !areaReady}
+              title={
+                selected === null
+                  ? "Open a KMZ first."
+                  : !areaReady
+                    ? "Add at least three corners to the outline first."
+                    : "Keep this area so it can be reopened in one click."
+              }
             >
               Save area
             </button>
           </div>
           {savedAreas.length === 0 ? (
             <p className="hint">
-              A saved area reopens in one click, with its dataset and radius.
+              A saved area reopens in one click, with its file and size.
             </p>
           ) : (
             <ul className="datasets">
@@ -2587,7 +2608,7 @@ export default function App() {
             1366×768 window without scrolling past them. It is named for what
             is actually inside it rather than for one of the three. */}
         <details className="setup">
-          <summary>Settings, messages, first-run check</summary>
+          <summary>Settings, messages, health check</summary>
 
         <section>
           <div className="section-head">
@@ -2630,7 +2651,7 @@ export default function App() {
             )}
           </div>
           <p className="hint">
-            The last things GeoPoint said, in case a toast faded before you read it.
+            The last things GeoPoint said, in case one disappeared before you read it.
             Kept in memory for this session only.
           </p>
           {log.length === 0 ? (
@@ -2650,7 +2671,7 @@ export default function App() {
         {isDesktop && (
           <section>
             <div className="section-head">
-              <h2>First-run check</h2>
+              <h2>Health check</h2>
               <button
                 className="link"
                 onClick={() => void onDiagnose()}
@@ -2660,7 +2681,7 @@ export default function App() {
               </button>
             </div>
             <p className="hint">
-              WebView2, whether GeoPoint can write to its folders, and free space.
+              The built-in browser, whether GeoPoint can write to its folders, and free space.
               Nothing leaves this computer.
             </p>
             <div className="row2">
@@ -2772,8 +2793,8 @@ export default function App() {
             <header className="explorer-head">
               <input
                 type="search"
-                placeholder="Filter features"
-                aria-label="Filter features"
+                placeholder="Filter by name"
+                aria-label="Filter by name"
                 value={exploreText}
                 onChange={(e) => {
                   setExploreOffset(0);
@@ -2781,7 +2802,7 @@ export default function App() {
                 }}
               />
               <select
-                aria-label="Geometry type"
+                aria-label="Type"
                 value={exploreType}
                 onChange={(e) => {
                   setExploreOffset(0);
@@ -2791,7 +2812,7 @@ export default function App() {
                 <option value="">All types</option>
                 {(facets?.types ?? []).map(([kind, count]) => (
                   <option key={kind} value={kind}>
-                    {kind} ({count.toLocaleString()})
+                    {plainType(kind)} ({count.toLocaleString()})
                   </option>
                 ))}
               </select>
@@ -2823,7 +2844,7 @@ export default function App() {
                 <option value="type">Type</option>
                 <option value="area">Area</option>
                 <option value="length">Length</option>
-                <option value="id">Document order</option>
+                <option value="id">As in the file</option>
               </select>
               <button
                 className="ghost"
@@ -2839,15 +2860,15 @@ export default function App() {
               <button
                 className="danger"
                 onClick={() => setExploreOpen(false)}
-                aria-label="Close the explorer"
+                aria-label="Close the feature list"
               >
                 ×
               </button>
             </header>
             {explorePage === null ? (
-              <p className="hint">Reading the index…</p>
+              <p className="hint">Reading the list…</p>
             ) : explorePage.rows.length === 0 ? (
-              <p className="hint">No feature matches these filters.</p>
+              <p className="hint">Nothing in this KMZ matches. Clear a filter or the search.</p>
             ) : (
               <div className="explorer-scroll">
                 <table className="explorer-table">
@@ -2895,7 +2916,7 @@ export default function App() {
                       >
                         <td className="name">{row.name ?? "(no name)"}</td>
                         <td className="dim">{row.folder ?? "—"}</td>
-                        <td className="dim">{row.geom_type ?? "—"}</td>
+                        <td className="dim">{plainType(row.geom_type)}</td>
                         <td className="num">{formatArea(row.area_m2, AREA_UNIT)}</td>
                         <td className="num">{formatLength(row.length_m, LENGTH_UNIT)}</td>
                       </tr>
@@ -2935,14 +2956,14 @@ export default function App() {
           <aside className="inspector">
             <div className="inspector-head">
               <div>
-                <h2>Feature</h2>
+                <h2>Selected</h2>
                 <strong>{detail.name ?? "(no name)"}</strong>
                 {detail.folder && <p className="hint">{detail.folder}</p>}
               </div>
               <button
                 className="danger"
                 onClick={() => setDetail(null)}
-                aria-label="Close the inspector"
+                aria-label="Close the details"
               >
                 ×
               </button>
@@ -2950,7 +2971,7 @@ export default function App() {
             <dl>
               <div>
                 <dt>Type</dt>
-                <dd>{detail.geom_type ?? "—"}</dd>
+                <dd>{plainType(detail.geom_type)}</dd>
               </div>
               <div>
                 <dt>Land</dt>
@@ -2963,8 +2984,12 @@ export default function App() {
               {detail.centroid && (
                 <div>
                   <dt>Centre</dt>
+                  {/* Latitude first, as every other readout in the window
+                      writes a point: the panel's own "Type the centre" line
+                      above is in that order, and this one used to be
+                      reversed. */}
                   <dd>
-                    {detail.centroid[0].toFixed(5)}, {detail.centroid[1].toFixed(5)}
+                    {detail.centroid[1].toFixed(5)}, {detail.centroid[0].toFixed(5)}
                   </dd>
                 </div>
               )}
@@ -2976,14 +3001,14 @@ export default function App() {
               )}
               {detail.source_id && (
                 <div>
-                  <dt>KML id</dt>
+                  <dt>ID in the file</dt>
                   <dd>{detail.source_id}</dd>
                 </div>
               )}
             </dl>
             {detail.attributes.length > 0 && (
               <>
-                <h2>Attributes</h2>
+                <h2>Details from the file</h2>
                 <table className="attrs">
                   <tbody>
                     {detail.attributes.map(([key, value]) => (
@@ -3028,8 +3053,9 @@ export default function App() {
             {detail.raw_xml && (
               <details>
                 <summary>
-                  Original markup{detail.raw_xml_truncated ? " (first 20 KB)" : ""}
+                  The KML text for this place{detail.raw_xml_truncated ? " (first 20 KB)" : ""}
                 </summary>
+                <p className="hint">What Google Earth reads to draw it.</p>
                 <pre className="markup">{detail.raw_xml}</pre>
               </details>
             )}
@@ -3128,7 +3154,8 @@ export default function App() {
         {!isDesktop && (
           <div className="map-notes">
             <p className="map-note">
-              Demo mode — a fictional dataset. Import and export need the desktop app.
+              Demo mode — a made-up file to try the panel on. Import and export need the
+              desktop app.
             </p>
           </div>
         )}

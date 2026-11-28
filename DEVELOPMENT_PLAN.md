@@ -3201,3 +3201,49 @@ grows by one line, which the 768 px window absorbs without a scrollbar in the de
 clean, `npm run build` clean, `npm test` 88 passed.
 
 **Not verified.** No Windows/WebView2 window; the wording was read in the preview only.
+
+### 2026-11-28 (copy) — the last of the index's vocabulary, and two controls that explained themselves late
+
+A sweep of everything the window still says to the person, after the empty state and the area
+option. The rule applied is the one already in the last two entries: name the thing the way the
+readout names it, and put the explanation where the choice is made rather than after it.
+
+| Was | Now |
+| --- | --- |
+| Inspector heading `Feature` | `Selected` |
+| `KML id` | `ID in the file` |
+| `Original markup` | `The KML text for this place`, with `What Google Earth reads to draw it.` above the text |
+| `Attributes` | `Details from the file` |
+| Explorer sort `Document order` | `As in the file` |
+| Explorer filter `Filter features` | `Filter by name` |
+| `No feature matches these filters.` | `Nothing in this KMZ matches. Clear a filter or the search.` |
+| `Geometry type` (select) | `Type` |
+| Types `Polygon` / `LineString` / `Point` | `Area` / `Line` / `Point`, matching the collar's `4 areas / 5 lines / 1 point` |
+| `Reading the index…` | `Reading the list…` |
+| Files `Index 12 MB · stored originals 120 MB` | `Search data 12 MB · saved KMZ files 120 MB` |
+| Dataset row `· 3 unsupported` | `· 3 not read` |
+| `First-run check` / summary `…, first-run check` | `Health check` / `…, health check` |
+| `WebView2, whether GeoPoint can write…` | `The built-in browser, whether GeoPoint can write…` |
+| Messages hint `in case a toast faded` | `in case one disappeared` |
+| `with its dataset and radius` | `with its file and size` |
+| Demo note `a fictional dataset` | `a made-up file to try the panel on`; the demo file is now `Sample KMZ (fictional)` |
+| `close the explorer` / `close the inspector` (aria) | `close the feature list` / `close the details` |
+
+Two things were also fixed beyond the wording. The inspector's `Centre` printed longitude first
+(`-1.52300, 53.41100`) while the panel's `Type the centre —` line and the latitude/longitude fields
+print latitude first; the inspector now matches them, so one point is written one way in the window.
+`Save area` was disabled with no reason on hover; it now carries one per missing precondition
+(`Open a KMZ first.` / `Add at least three corners to the outline first.`), as ADR-035 requires of
+disabled controls.
+
+**Verified** in the preview at 1366 × 768: the demo opens as `Sample KMZ (fictional)`; the feature
+list's Type filter reads `Point (11) / Area (6) / Line (5)`, the Type column reads `Point`, `Area`,
+`Line`, and the sort picker ends with `As in the file`; the inspector opens on `Selected / Ashford
+Bridge / Villages` with `Type Point` and `Centre 53.41100, -1.52300`, matching the panel's
+`Type the centre — 53.40000, -1.50000`. `tsc --noEmit` clean, `npm run build` clean, `npm test` 88
+passed.
+
+**Not verified.** The KML-text disclosure and the `Details from the file` table do not appear in the
+browser demo (its features carry no `raw_xml` or attributes), so those two strings were compiled but
+not seen rendered. The storage line (`Search data … saved KMZ files …`) and the `not read` count
+need a real library and an unreadable element, so they are also unrendered. No Windows/WebView2.
