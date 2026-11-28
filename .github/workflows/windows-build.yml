@@ -92,7 +92,11 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: GeoPoint ${{ inputs.tag || github.ref_name }} — Windows build
-          prerelease: true
+          # Not a prerelease: README points at /releases/latest, and GitHub
+          # ignores prereleases for that. An unsigned build still warns through
+          # SmartScreen, which the notes say.
+          prerelease: false
+          make_latest: true
           fail_on_unmatched_files: true
           files: |
             artifacts/GeoPoint-windows-x64.zip
