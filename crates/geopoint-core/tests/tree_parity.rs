@@ -43,7 +43,11 @@ fn the_tree_index_keeps_every_part_of_a_multigeometry() {
     let idx = doc.index();
 
     let blocks = feature(&idx, "Two blocks");
-    assert_eq!(blocks.geom_type.as_deref(), Some("MultiGeometry"));
+    assert_eq!(
+        blocks.geom_type.as_deref(),
+        Some("MultiPolygon"),
+        "a container is named by its parts, not by itself"
+    );
     assert_eq!(
         blocks.coords_text, None,
         "a container has no single coordinate text"
@@ -63,6 +67,7 @@ fn the_tree_index_keeps_every_part_of_a_multigeometry() {
     assert_eq!(blocks.bbox, Some((0.0, 0.0, 3.0, 3.0)));
 
     let route = feature(&idx, "Two legs");
+    assert_eq!(route.geom_type.as_deref(), Some("MultiLineString"));
     assert!(route.rings.is_empty(), "a line has no outline");
     assert_eq!(
         route.paths,

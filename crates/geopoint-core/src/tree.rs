@@ -265,20 +265,31 @@ impl Document {
     /// Everything a `MultiGeometry` holds, in document order: polygon outlines
     /// keep their role, and line or point parts come back as paths. Tracks and
     /// models are left to [`Self::locatable_paths`], which reads their own
-    /// coordinate forms.
+    /// coordinate forms. `parts` records what each part was, so the feature can
+    /// be named by its contents rather than by the container.
     fn collect_parts(
         &self,
         id: NodeId,
         rings: &mut Vec<(String, String)>,
         paths: &mut Vec<String>,
+        parts: &mut Vec<&'static str>,
     ) {
         let n = &self.nodes[id];
         match n.local.as_str() {
             "Polygon" => {
+                parts.push("Polygon");
                 self.collect_polygon_rings(id, rings);
                 return;
             }
-            "LineString" | "LinearRing" | "Point" => {
+            "LineString" | "LinearRing" => {
+                parts.push("LineString");
+                if let Some(coords) = self.child_text(id, "coordinates") {
+                    paths.push(coords);
+                }
+                return;
+            }
+            "Point" => {
+                parts.push("Point");
                 if let Some(coords) = self.child_text(id, "coordinates") {
                     paths.push(coords);
                 }
@@ -288,7 +299,7 @@ impl Document {
             _ => {}
         }
         for c in &n.children {
-            self.collect_parts(*c, rings, paths);
+            self.collect_parts(*c, rings, paths, parts);
         }
     }
 
@@ -399,13 +410,11 @@ impl Document {
         // A `GroundOverlay` is not a geometry element: its footprint lives in
         // `LatLonBox`/`LatLonQuad`, but it is still something an area contains.
         let overlay = n.local == "GroundOverlay";
-        let geom_type = if overlay {
-            Some(n.qname.clone())
-        } else {
-            geom.map(|g| self.nodes[g].qname.clone())
-        };
         let mut rings: Vec<(String, String)> = Vec::new();
         let mut multi_paths: Vec<String> = Vec::new();
+        // What a `MultiGeometry` holds, in document order, so the feature can be
+        // named by its parts instead of by the container.
+        let mut parts: Vec<&'static str> = Vec::new();
         if overlay {
             rings = self
                 .ground_overlay_rings(id)
@@ -417,11 +426,27 @@ impl Document {
                 // A `MultiGeometry` is a container, not a shape: its polygons
                 // and lines are the parts, and a direct `Polygon` is only the
                 // simplest case of the same walk.
-                "MultiGeometry" => self.collect_parts(g, &mut rings, &mut multi_paths),
+                "MultiGeometry" => {
+                    self.collect_parts(g, &mut rings, &mut multi_paths, &mut parts)
+                }
                 "Polygon" => self.collect_polygon_rings(g, &mut rings),
                 _ => {}
             }
         }
+        let geom_type = if overlay {
+            Some(n.qname.clone())
+        } else {
+            geom.map(|g| {
+                let node = &self.nodes[g];
+                if node.local == "MultiGeometry" {
+                    multi_geometry_name(&parts)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| node.qname.clone())
+                } else {
+                    node.qname.clone()
+                }
+            })
+        };
 
         let coords_text = geom.and_then(|g| {
             if matches!(
@@ -547,6 +572,37 @@ fn build_node(
         content_end,
         end,
         self_closing,
+    }
+}
+
+/// The name a `MultiGeometry` earns from its parts.
+///
+/// KML has one container name and no name for a set that mixes shapes, so a set
+/// of a single kind is named the way the rest of the app names that set —
+/// `MultiPolygon`, `MultiLineString`, `MultiPoint` — which the reader's Type
+/// column turns into `Area`, `Line` or `Point`. A set of more than one kind
+/// keeps the container's own name, because no one word would be true of all of
+/// it, and `None` says so.
+///
+/// Both readers call this, so the tree and the index cannot disagree about what
+/// a feature is.
+pub fn multi_geometry_name(parts: &[&str]) -> Option<&'static str> {
+    let mut polygon = false;
+    let mut line = false;
+    let mut point = false;
+    for part in parts {
+        match *part {
+            "Polygon" => polygon = true,
+            "LineString" | "LinearRing" => line = true,
+            "Point" => point = true,
+            _ => {}
+        }
+    }
+    match (polygon, line, point) {
+        (true, false, false) => Some("MultiPolygon"),
+        (false, true, false) => Some("MultiLineString"),
+        (false, false, true) => Some("MultiPoint"),
+        _ => None,
     }
 }
 

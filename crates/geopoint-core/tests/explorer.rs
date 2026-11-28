@@ -36,6 +36,38 @@ const OTHER: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 </Document></kml>
 "##;
 
+/// One placemark per kind of `MultiGeometry`, plus one that mixes two kinds.
+const MULTI: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Multi</name>
+  <Placemark><name>Two blocks</name>
+    <MultiGeometry>
+      <Polygon><outerBoundaryIs><LinearRing>
+        <coordinates>0,0 0,1 1,1 0,0</coordinates>
+      </LinearRing></outerBoundaryIs></Polygon>
+      <Polygon><outerBoundaryIs><LinearRing>
+        <coordinates>2,2 2,3 3,3 2,2</coordinates>
+      </LinearRing></outerBoundaryIs></Polygon>
+    </MultiGeometry></Placemark>
+  <Placemark><name>Two legs</name>
+    <MultiGeometry>
+      <LineString><coordinates>0,0 1,0</coordinates></LineString>
+      <LineString><coordinates>2,0 3,0</coordinates></LineString>
+    </MultiGeometry></Placemark>
+  <Placemark><name>Two pins</name>
+    <MultiGeometry>
+      <Point><coordinates>9,19,0</coordinates></Point>
+      <Point><coordinates>9.1,19.1,0</coordinates></Point>
+    </MultiGeometry></Placemark>
+  <Placemark><name>Both</name>
+    <MultiGeometry>
+      <Polygon><outerBoundaryIs><LinearRing>
+        <coordinates>4,4 4,5 5,5 4,4</coordinates>
+      </LinearRing></outerBoundaryIs></Polygon>
+      <LineString><coordinates>4,4 5,5</coordinates></LineString>
+    </MultiGeometry></Placemark>
+</Document></kml>
+"##;
+
 fn import_into(store: &mut Store, dir: &std::path::Path, file: &str, kml: &str) -> i64 {
     let path = dir.join(file);
     std::fs::write(&path, kml).unwrap();
@@ -171,6 +203,45 @@ fn a_kind_filter_covers_every_name_that_reads_as_that_word() {
         page(&store, dataset, |f| f.geom_type = Some("Polygon".into())),
         vec!["Far field".to_string()]
     );
+}
+
+#[test]
+fn a_multi_part_feature_is_found_by_what_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("lib.db")).unwrap();
+    let dataset = import_into(&mut store, dir.path(), "multi.kml", MULTI);
+    // A `MultiGeometry` is a container, not a shape. Naming it by its parts is
+    // what lets the three words find it; before that it was a fourth option
+    // reading `MultiGeometry`, chosen by nobody and covering nothing.
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("area".into())),
+        vec!["Two blocks".to_string(), "Both".to_string()]
+    );
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("line".into())),
+        vec!["Both".to_string(), "Two legs".to_string()]
+    );
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("point".into())),
+        vec!["Two pins".to_string()]
+    );
+    // A set that really does mix a shape and a line has no single word, so it
+    // keeps the container's name rather than being called one of the two.
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("MultiGeometry".into())),
+        vec!["Both".to_string()]
+    );
+    // The index's own names, which the Type column prints as words.
+    let names: Vec<String> = store
+        .explorer_page(&ExplorerFilter::new(dataset))
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|r| r.geom_type.unwrap_or_default())
+        .collect();
+    assert!(names.contains(&"MultiPolygon".to_string()), "{names:?}");
+    assert!(names.contains(&"MultiLineString".to_string()), "{names:?}");
+    assert!(names.contains(&"MultiPoint".to_string()), "{names:?}");
 }
 
 #[test]

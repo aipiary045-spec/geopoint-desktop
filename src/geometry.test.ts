@@ -51,6 +51,9 @@ describe("matchesType", () => {
     expect(matchesType("MultiPoint", "point")).toBe(true);
     expect(matchesType("Polygon", "line")).toBe(false);
     expect(matchesType("LineString", "area")).toBe(false);
+    // A set that mixes shapes has no single word, so no word claims it.
+    expect(matchesType("MultiGeometry", "area")).toBe(false);
+    expect(matchesType("MultiGeometry", "line")).toBe(false);
   });
 
   it("matches a name it has not met by that name, and nothing else", () => {

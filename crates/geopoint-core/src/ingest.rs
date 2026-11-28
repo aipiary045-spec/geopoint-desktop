@@ -149,6 +149,13 @@ struct Capture {
     address: Option<String>,
     style_url: Option<String>,
     geom: Option<(String, String)>,
+    /// The depth of the open `MultiGeometry`'s parent, so only its direct
+    /// children count as parts and a `<LinearRing>` inside a `<Polygon>` does
+    /// not.
+    multi_depth: Option<usize>,
+    /// The geometry elements directly inside that `MultiGeometry`, which name
+    /// the feature.
+    parts: Vec<&'static str>,
     coords: Vec<(String, String)>,
     /// Finished locatable paths: one entry per `gx:Track`, plus a single
     /// position for each `Model` location.
@@ -184,6 +191,8 @@ impl Capture {
             address: None,
             style_url: None,
             geom: None,
+            multi_depth: None,
+            parts: Vec::new(),
             coords: Vec::new(),
             paths: Vec::new(),
             track_open: Vec::new(),
@@ -452,6 +461,15 @@ fn ingest_text<O: IngestObserver>(
                         )
                     {
                         c.geom = Some((qname.clone(), local.clone()));
+                        if local == "MultiGeometry" {
+                            // Parts are the geometry elements one level in.
+                            c.multi_depth = Some(stack.len());
+                        }
+                    }
+                    if let (Some(depth), Some(part)) = (c.multi_depth, multi_part(&local)) {
+                        if stack.len() == depth + 1 {
+                            c.parts.push(part);
+                        }
                     }
                     if local == "Track" {
                         // A new track starts a new path; MultiTrack must not be
@@ -1026,6 +1044,18 @@ fn flush(
     }
 }
 
+/// The shape behind a `MultiGeometry` part, or `None` for a part that is not a
+/// shape: a track or a model is read from its own coordinates and does not name
+/// the set.
+fn multi_part(local: &str) -> Option<&'static str> {
+    match local {
+        "Polygon" => Some("Polygon"),
+        "LineString" | "LinearRing" => Some("LineString"),
+        "Point" => Some("Point"),
+        _ => None,
+    }
+}
+
 fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
     let geom_local = c.geom.as_ref().map(|(_, l)| l.as_str());
     let overlay = geom_local == Some("GroundOverlay");
@@ -1083,7 +1113,15 @@ fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
         description: c.description,
         address: c.address,
         style_url: c.style_url,
-        geom_type: c.geom.map(|(q, _)| q),
+        geom_type: match c.geom.as_ref() {
+            Some((qname, local)) if local == "MultiGeometry" => {
+                crate::tree::multi_geometry_name(&c.parts)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| qname.clone())
+            }
+            Some((qname, _)) => Some(qname.clone()),
+            None => None,
+        },
         coords_text,
         rings,
         paths,
