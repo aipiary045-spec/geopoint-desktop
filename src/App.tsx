@@ -21,6 +21,7 @@ import {
   areasAdd,
   areasDelete,
   areasGet,
+  askConfirm,
   cancelOperation,
   chooseStorageRoot,
   deleteDataset,
@@ -881,15 +882,15 @@ export default function App() {
         );
         return;
       }
-      // MapLibre keeps its own grab and grabbing cursors; a handle is the only
-      // thing that changes it in draw mode.
-      m.getCanvas().style.cursor = vertexAt(m, e.point) !== null ? "pointer" : "";
+      // The cursor belongs to the hover handler below, which has to test the
+      // corner handles as well as the features.
     });
 
-    // Radius mode: a placemark under the pointer opens the inspector, and
-    // nothing said so — the cursor stayed a grab hand right up to the click.
-    // `queryRenderedFeatures` at a point only tests the tiles already drawn, so
-    // this is the same cost as the click it advertises.
+    // A placemark under the pointer opens the inspector, and nothing said so —
+    // the cursor stayed a grab hand right up to the click. `queryRenderedFeatures`
+    // at a point only tests the tiles already drawn, so this is the same cost as
+    // the click it advertises. It runs in draw mode too: clicking a pipe is how
+    // you read it mid-outline, and the pointer says so before the click.
     let hoverId: number | null = null;
     const clearHover = () => {
       if (hoverId !== null) {
@@ -898,14 +899,19 @@ export default function App() {
       hoverId = null;
     };
     m.on("mousemove", (e) => {
-      if (modeRef.current === "draw") return;
       // Mid-drag the map owns the cursor: it is grabbing, not offering a click.
       if (e.originalEvent.buttons !== 0) return;
       if (!m.getLayer("features-fill")) return;
       const hit = m.queryRenderedFeatures(e.point, {
         layers: ["features-points", "features-line", "features-edge", "mark-dot", "mark-name"],
       });
-      m.getCanvas().style.cursor = hit.length > 0 ? "pointer" : "";
+      // A corner handle outranks a feature: dragging it moves a corner, which is
+      // a different gesture from the click that would open the feature.
+      const overHandle = modeRef.current === "draw" && vertexAt(m, e.point) !== null;
+      m.getCanvas().style.cursor = hit.length > 0 || overHandle ? "pointer" : "";
+      // Only radius mode highlights a feature on hover; in draw mode the click
+      // is what opens it, and a highlighted pipe under the pen is a distraction.
+      if (modeRef.current === "draw") return;
       const rawId = Number(hit[0]?.properties?.id);
       const id = hit.length > 0 && Number.isInteger(rawId) ? rawId : null;
       if (id === hoverId) return;
@@ -937,24 +943,39 @@ export default function App() {
     m.on("mouseup", endGesture);
     window.addEventListener("mouseup", endGesture);
 
-    // A placemark under the pointer opens the inspector; empty map moves the
-    // area centre. In draw mode the click leaves a corner instead — but a pan
-    // or a handle drag can also end in a click, so only a press that stayed
-    // inside the slop counts. That keeps a drag from leaving corners behind.
+    // A placemark under the click opens the inspector, in **either** mode; empty
+    // ground moves the area centre (radius) or leaves a corner (draw).
+    //
+    // Draw mode used to swallow every click as a corner, so a pipe's details
+    // could only be read by leaving draw mode and losing the outline. The
+    // features that are hit-tested here are thin: lines, their names and dots,
+    // and polygon edges. A pad's interior is not one of them, so drawing across
+    // a pad still adds corners and only a deliberate click on a pipe, a name or
+    // a dot opens it.
+    //
+    // A pan or a handle drag can also end in a click, so in draw mode only a
+    // press that stayed inside the slop counts. That keeps a drag from leaving
+    // corners behind.
     m.on("click", (e) => {
       const pressed = pressPoint.current;
       pressPoint.current = null;
-      if (modeRef.current === "draw") {
-        if (pressed === null || !isClick(pressed, e.point)) return;
-        setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
-        return;
-      }
       const hit = m.queryRenderedFeatures(e.point, {
         layers: ["features-points", "features-line", "features-edge", "mark-dot", "mark-name"],
       });
-      const id = Number(hit[0]?.properties?.id);
-      if (hit.length > 0 && Number.isInteger(id)) {
-        void openFeature(id);
+      const rawId = Number(hit[0]?.properties?.id);
+      const feature = hit.length > 0 && Number.isInteger(rawId) ? rawId : null;
+
+      if (modeRef.current === "draw") {
+        if (pressed === null || !isClick(pressed, e.point)) return;
+        if (feature !== null) {
+          void openFeature(feature);
+          return;
+        }
+        setRing((r) => [...r, [e.lngLat.lng, e.lngLat.lat]]);
+        return;
+      }
+      if (feature !== null) {
+        void openFeature(feature);
         return;
       }
       setCenter([e.lngLat.lng, e.lngLat.lat]);
@@ -1591,17 +1612,19 @@ export default function App() {
 
   const onDelete = async (dataset: Dataset) => {
     if (!isDesktop || busy !== null) return;
-    const proceed = window.confirm(
+    const proceed = await askConfirm(
       `Remove "${dataset.name}" from the library?\n\n` +
         "The stored original KMZ is kept, so it can be indexed again later.",
+      "Remove from library",
     );
     if (!proceed) return;
     const dropOriginal =
       dataset.archive_bytes > 0 &&
-      window.confirm(
+      (await askConfirm(
         `Also delete the stored original (${formatBytes(dataset.archive_bytes)})?\n\n` +
           "Cancel keeps it, and that is the safer choice.",
-      );
+        "Delete the stored copy too?",
+      ));
     setBusy("Removing…");
     setStatus(null);
     try {
@@ -1616,7 +1639,6 @@ export default function App() {
         setViewInfo(null);
         setFeatureData(empty());
       }
-      await refreshDatasets();
       setStatus(
         `Removed ${dataset.name}` +
           (dropOriginal
@@ -1626,6 +1648,9 @@ export default function App() {
     } catch (e) {
       setStatus(e instanceof Error ? e.message : String(e));
     } finally {
+      // The list is re-read whatever happened, so a failed delete puts the row
+      // back instead of leaving the panel claiming something that is not true.
+      await refreshDatasets();
       setBusy(null);
     }
   };
@@ -1933,9 +1958,10 @@ export default function App() {
                 {traceArmed ? "Tracing — drag the map" : "Trace with drag"}
               </button>
               <p className="hint">
-                Click the map to add a corner, or arm Trace with drag to trace the outline
-                freehand (Shift+drag does the same). Dragging the map pans; dragging a corner
-                handle moves that corner.
+                Click empty ground to add a corner, or arm Trace with drag to trace the
+                outline freehand (Shift+drag does the same). Clicking a pipeline, a pad edge
+                or a name opens it without losing the outline. Dragging the map pans;
+                dragging a corner handle moves that corner.
               </p>
               <p className="hint">
                 {ring.length} point

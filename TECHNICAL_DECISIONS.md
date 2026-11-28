@@ -1262,3 +1262,28 @@ reads them back. The PDF and the workbook used to say the window could display s
 
 **Not verified.** No WebView2 window here, so the miles box and the imperial scale bar were exercised
 only in the Chromium preview.
+
+## ADR-033 — Never ask a question with `window.confirm`
+
+**Status.** Accepted (2026-11-28).
+
+**Context.** The library's delete button asked for confirmation with `window.confirm`, and on Windows
+it never deleted anything. `tauri-plugin-dialog` installs its own `window.confirm` that invokes
+`plugin:dialog|confirm`, a command the plugin stopped registering; the call returns a Promise — or
+nothing at all — instead of a boolean, and a `if (!confirm(...)) return;` guard therefore reads "no"
+every time. The dialog never appears and the action never runs, silently: no exception, no toast,
+nothing in the log.
+
+**Decision.** Questions go through `askConfirm()` in `src/api.ts`, which calls the dialog plugin's own
+`confirm` (async, awaited, a native dialog that comes to the front) through the `dialog:default`
+permission the app already has. It returns `false` if the dialog cannot open, because a confirmation
+that cannot be shown must never be read as consent. Browser demo mode falls back to the ordinary
+`window.confirm`, which is honest in a browser.
+
+**Consequences.** Any future confirmation, including the ones this app does not have yet (overwrite an
+export, discard a drawn outline), has to be awaited — the surrounding function becomes `async`, and a
+caller that forgets `await` gets a Promise that is always truthy, which is the same bug in a new
+place. There is no compile-time guard against that; the rule is written here so it is not relearned.
+
+**Not verified.** The native dialog on Windows: this repository has no Windows machine, and the browser
+demo does not render the control at all.

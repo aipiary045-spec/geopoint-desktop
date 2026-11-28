@@ -2749,3 +2749,35 @@ switch's right edge at x=619, i.e. clear of it. Screenshots: `satellite-default.
 link, whether the imagery over this user's own fields is current or high enough resolution, and the
 miles radius box on a real trackpad. The Esri terms are recorded in ADR-031: fine for internal use
 with attribution, not clean for commercial distribution without a key.
+
+### 2026-11-28 (draw clicking, dataset deletion) — two clicks that did nothing
+
+**Fixed (`src/App.tsx`, `src/api.ts`):**
+
+* **A click on a feature in draw mode added a corner instead of opening it.** The click handler
+  returned before the hit-test whenever draw mode was active, so a pipe's details could only be read
+  by leaving draw mode and losing the outline. The hit-test now runs first, in both modes: a hit opens
+  the inspector, otherwise draw mode leaves a corner and radius mode moves the centre. The hover
+  handler runs in draw mode too, so the pointer cursor advertises a clickable feature there; a corner
+  handle still outranks a feature under the cursor, because dragging it is a different gesture. The
+  layers hit-tested are the thin ones — lines, their names, the dots, polygon edges — so a pad's
+  interior is still free ground and drawing across a pad adds corners. The panel hint says so.
+* **Delete in the library did nothing.** `onDelete` asked with `window.confirm`, and
+  `tauri-plugin-dialog` replaces `window.confirm` with a call to a command the plugin no longer
+  registers: it returns a Promise — or nothing — instead of a boolean, so the guard read "no" on
+  every click and the delete never ran. Nothing threw, so nothing was reported. `askConfirm()` in
+  `api.ts` now uses the plugin's own async `confirm`: a native dialog, awaited, covered by the
+  `dialog:default` permission the app already grants, and false when the dialog cannot open (a dialog
+  that will not open must never be read as "yes"). The list is also re-read in a `finally`, so a failed
+  delete puts the row back instead of leaving the panel claiming something untrue.
+
+**Verified** in the Chromium preview on the demo dataset, map 384 × 305 CSS px: clicked the
+"Millbrook" row in the explorer to fly to it, closed the inspector, switched to Draw area, then
+clicked the marker at the canvas centre — the inspector opened for **Millbrook** and the outline still
+read "0 points so far"; clicking 45 px away added a corner ("1 point so far"); switching to Radius and
+clicking the marker still opened the inspector. `npm run build` clean, `npm test` 88 passed.
+
+**Not verified:** the delete path cannot run in the browser demo at all (`isDesktop` is false there, so
+the row's × is not rendered) and there is no Windows machine here, so neither the native dialog nor the
+delete itself has been exercised. Found while testing and **not fixed**: the explorer's sticky header
+intercepts clicks on rows scrolled underneath it, so a row can look clickable and do nothing.

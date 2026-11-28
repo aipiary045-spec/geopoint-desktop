@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { confirm as confirmDialog, open, save } from "@tauri-apps/plugin-dialog";
 import {
   demoDatasets,
   demoExplorerFacets,
@@ -14,6 +14,33 @@ import {
 /** True only inside the packaged app; the browser build has no backend. */
 export const isDesktop =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/**
+ * A yes/no question the person actually sees.
+ *
+ * `window.confirm` cannot be used in the packaged window. tauri-plugin-dialog
+ * installs its own `window.confirm` that calls a command the plugin no longer
+ * registers, so it returns a Promise — or nothing — instead of a boolean, and
+ * the answer is silently "no": the dialog never appears and the guarded action
+ * never runs. That is exactly how "delete this dataset" became a no-op.
+ *
+ * The plugin's `confirm` is the supported path: async, awaited, and a native
+ * dialog that comes to the front instead of hiding behind the window. Browser
+ * demo mode keeps the ordinary one.
+ */
+export async function askConfirm(
+  message: string,
+  title: string,
+  kind: "info" | "warning" | "error" = "warning",
+): Promise<boolean> {
+  if (!isDesktop) return window.confirm(message);
+  try {
+    return await confirmDialog(message, { title, kind });
+  } catch {
+    // A dialog that cannot open must never be read as "yes".
+    return false;
+  }
+}
 
 export interface Dataset {
   id: number;
