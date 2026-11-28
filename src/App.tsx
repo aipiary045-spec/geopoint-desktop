@@ -879,6 +879,11 @@ export default function App() {
     // sources a style owns went with the style that owned them.
     m.on("style.load", () => {
       addOverlays(m);
+      // Here, not on `load`: that waits for a complete first frame, which a slow
+      // or offline start can postpone past the first session write, and then the
+      // zoom is never recorded at all. The transform has a zoom as soon as the
+      // style is parsed.
+      setZoom(m.getZoom());
       const step = graticuleStep(m.getZoom());
       gridStep.current = step;
       (m.getSource("grid") as maplibregl.GeoJSONSource | undefined)?.setData(
@@ -913,7 +918,6 @@ export default function App() {
     m.on("load", () => {
       const grid = m.getSource("grid") as maplibregl.GeoJSONSource | undefined;
       grid?.setData(graticule(m.getBounds(), gridStep.current) as never);
-      setZoom(m.getZoom());
       scheduleChrome();
     });
     m.on("move", scheduleChrome);

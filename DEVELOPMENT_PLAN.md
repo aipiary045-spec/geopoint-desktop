@@ -2938,3 +2938,20 @@ and switching to Offline and back to Satellite keeps the zoom (2,640 ft) with no
 (`session_get` returns null and `session_put` returns early unless `isDesktop`), so the round trip needs
 a Windows run: zoom in on an area, close, reopen — the same view should come back — then select another
 dataset, which should still fit to its bounds.
+
+### 2026-11-28 (session) — the initial zoom does not wait for a frame
+
+Follow-up to the entry above. The zoom that the session saves was first reported from the map's `load`
+event, which fires only after a complete first frame has been drawn; on a slow or offline start that can
+be seconds late, and if the style never finishes it does not fire at all, so the session would keep
+`zoom: null` and nothing would be recorded.
+
+`src/App.tsx`: `setZoom(m.getZoom())` moved from the `load` handler into the `style.load` handler, which
+fires as soon as the style is parsed and already carries `setMapReady`/`setStyleEpoch`. The transform has
+a zoom as soon as the map is constructed, so that value is the real one. `zoomend` still reports every
+later change. One extra render per base-map switch, at the same value.
+
+**Verified:** `tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
+
+**Not verified:** the session round trip itself — the browser demo has no session backend — and the
+offline-start case the change is for, which needs a Windows run with the network disabled at launch.
