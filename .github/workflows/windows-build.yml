@@ -132,6 +132,23 @@ jobs:
             a restored session, "show in folder" / "open in Google Earth", and CSV
             plus a printable HTML summary of the area.
 
+            **New in v0.1.8: the window says what to do.** With no file open it shows
+            four numbered steps and one obvious **Import KMZ…** button; the map, the
+            feature list and the area panel appear once a file is open, and the map
+            centres on it. The feature list has its own switch. The two ways of picking
+            an area are named for their shapes — **Circle** and **Draw area**. One Save
+            button per result, with the other formats (CSV, Excel, PDF, printable page)
+            behind a single line. When an export finishes, its result is scrolled into
+            view. The words were swept throughout: Area, Line and Point, latitude first,
+            and no term that needs explaining before it can be used.
+
+            **Also new in v0.1.8:** the Type filter in the feature list offers one choice
+            per kind of thing — Area, Line, Point — with the counts added up, instead of
+            one choice per KML spelling. A feature that the file stores as several shapes
+            at once (which is how Google Earth writes a boundary split into pieces) is now
+            filed under the kind of shape it actually holds, so filtering for Area finds
+            it; before, it was a fourth option of its own that none of those words reached.
+
             **New in v0.1.7:** the map is satellite imagery with roads on it, and it
             opens that way. Esri World Imagery underneath, Esri's road and place-name
             overlay on top: a pad fence, a lease boundary and a treeline are all visible
