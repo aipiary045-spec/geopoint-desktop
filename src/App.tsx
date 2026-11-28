@@ -480,6 +480,12 @@ export default function App() {
   // lives here and only the button or Enter calls the provider.
   const [addrText, setAddrText] = useState("");
   const [addrResults, setAddrResults] = useState<AddressResult[]>([]);
+  // Features in the loaded KMZ that match the same text. Kept beside the
+  // addresses because one press of Find answers both questions.
+  const [featureHits, setFeatureHits] = useState<SearchHit[]>([]);
+  // The text that found nothing anywhere, so the panel can say so instead of
+  // staying silent; null until a search has come up empty.
+  const [addrEmpty, setAddrEmpty] = useState<string | null>(null);
   const [addrAttribution, setAddrAttribution] = useState<string | null>(null);
   const [addrError, setAddrError] = useState<string | null>(null);
   const [addrBusy, setAddrBusy] = useState(false);
@@ -1533,20 +1539,44 @@ export default function App() {
 
   // One deliberate search. The provider is rate-limited and cached in Rust, so
   // repeating a result set costs nothing and two presses cannot exceed 1 req/s.
-  const findAddress = async () => {
+  /**
+   * One search for the box at the top of the Area panel: the loaded KMZ first,
+   * then the address service.
+   *
+   * It used to be address-only, so typing the name of a pad or a pipeline — the
+   * thing this window is about — answered "no place found" even when that
+   * feature was already on the map. The KMZ answer comes first because it is
+   * local, instant, and needs no network at all.
+   */
+  const findPlace = async () => {
     const text = addrText.trim();
     if (text === "" || addrBusy) return;
     setAddrBusy(true);
     setAddrError(null);
+    setAddrEmpty(null);
+    setFeatureHits([]);
+    setAddrResults([]);
+    setAddrAttribution(null);
     try {
+      let inKmz: SearchHit[] = [];
+      if (selected !== null) {
+        try {
+          inKmz = await searchFeatures(selected, text, 8);
+          setFeatureHits(inKmz);
+        } catch (e) {
+          setAddrError(e instanceof Error ? e.message : String(e));
+        }
+      }
+      // The browser demo has no address service behind it.
+      if (!isDesktop) {
+        setAddrEmpty(inKmz.length === 0 ? text : null);
+        return;
+      }
       const found = await searchAddress(text, 5);
       setAddrResults(found.results);
       setAddrAttribution(found.attribution);
-      if (found.results.length === 0) {
-        setAddrError(`No place found for “${text}”.`);
-      }
+      setAddrEmpty(inKmz.length === 0 && found.results.length === 0 ? text : null);
     } catch (e) {
-      setAddrResults([]);
       setAddrError(e instanceof Error ? e.message : String(e));
     } finally {
       setAddrBusy(false);
@@ -1560,10 +1590,17 @@ export default function App() {
     map.current?.flyTo({ center: [place.lon, place.lat], zoom: 14, duration: 600 });
   };
 
+  /**
+   * A search hit becomes the map's subject: the inspector opens on it and the
+   * map goes to it, whether or not it has a centroid.
+   *
+   * This used to switch to radius mode first, so looking a feature up threw away
+   * a drawn outline — the opposite of what a search should cost.
+   */
   const goToHit = (hit: SearchHit) => {
+    void openFeature(hit.id);
     if (hit.lon === null || hit.lat === null) return;
-    setMode("circle");
-    setCenter([hit.lon, hit.lat]);
+    if (modeRef.current === "circle") setCenter([hit.lon, hit.lat]);
     map.current?.flyTo({ center: [hit.lon, hit.lat], zoom: 14, duration: 600 });
   };
 
@@ -1793,21 +1830,24 @@ export default function App() {
           {mode === "circle" ? (
             <>
               <label>
-                Search an address
+                Find a place
                 <div className="coord-row">
                   <input
                     type="search"
-                    placeholder="Address or place name"
+                    placeholder="Pipeline, pad or address"
                     value={addrText}
-                    onChange={(e) => setAddrText(e.target.value)}
+                    onChange={(e) => {
+                      setAddrText(e.target.value);
+                      setAddrEmpty(null);
+                    }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") void findAddress();
+                      if (e.key === "Enter") void findPlace();
                     }}
                     disabled={addrBusy}
                   />
                   <button
                     className="ghost"
-                    onClick={() => void findAddress()}
+                    onClick={() => void findPlace()}
                     disabled={addrBusy || addrText.trim() === ""}
                   >
                     {addrBusy ? "…" : "Find"}
@@ -1819,8 +1859,30 @@ export default function App() {
                   {addrError}
                 </p>
               )}
+              {addrEmpty !== null && (
+                <p className="coord-error" role="alert">
+                  Nothing in this KMZ and no address matches “{addrEmpty}”. Check the spelling, or
+                  click the place on the map.
+                </p>
+              )}
+              {featureHits.length > 0 && (
+                <div className="addr-results">
+                  <p className="hint">In this KMZ</p>
+                  <ul className="hits">
+                    {featureHits.map((hit) => (
+                      <li key={`feature-${hit.id}`}>
+                        <button className="hit" onClick={() => goToHit(hit)}>
+                          <strong>{hit.name ?? "(no name)"}</strong>
+                          <span>{hit.folder ?? "feature"} — click to open it</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {addrResults.length > 0 && (
                 <div className="addr-results">
+                  {featureHits.length > 0 && <p className="hint">Addresses</p>}
                   <ul className="hits">
                     {addrResults.map((place) => (
                       <li key={`${place.lat},${place.lon},${place.display_name}`}>

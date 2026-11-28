@@ -2781,3 +2781,36 @@ clicking the marker still opened the inspector. `npm run build` clean, `npm test
 the row's × is not rendered) and there is no Windows machine here, so neither the native dialog nor the
 delete itself has been exercised. Found while testing and **not fixed**: the explorer's sticky header
 intercepts clicks on rows scrolled underneath it, so a row can look clickable and do nothing.
+
+### 2026-11-28 (search) — the box people use could not find a feature
+
+Reported as "I searched for a feature and got no results". The search that works — "Find a place" in the
+Library tab — does query feature names and descriptions through SQLite FTS5, prefix-matched per token,
+and is covered by six tests in `crates/geopoint-core/tests/text_search.rs`. The box in front of the
+user was the one at the top of the Area panel, and it was **address-only**: it called Nominatim and
+reported "No place found" for anything that is not a postal address. A pad or a pipeline name is not an
+address, so that box could never return one, however it was spelled.
+
+**Changed (`src/App.tsx`):**
+
+* The Area panel's search is now "Find a place" and answers from two sources in one press: the features
+  in the loaded KMZ first (local, instant, no network), then the address service. Results are grouped
+  under "In this KMZ" and "Addresses"; a KMZ hit opens the inspector and flies the map to it.
+* An empty search now says so: *Nothing in this KMZ and no address matches "x". Check the spelling, or
+  click the place on the map.* It used to be silence whenever the query was one character, or "No place
+  found" when only the address lookup had been asked.
+* `goToHit` no longer switches to radius mode before flying to a hit: looking a feature up threw away a
+  drawn outline. It also opens the inspector now, which is what the Library list's own copy promised
+  ("click a row to open it on the map") and never did.
+* The browser demo skips the address half entirely instead of throwing the desktop-only guard.
+
+**Verified** in the Chromium preview on the demo dataset: typing "Low Fell" in the Area panel's search
+returns three hits under "In this KMZ" (Low Fell, Low Fell circuit, Low Fell reservoir); clicking the
+first opens the inspector for Low Fell; "zzzz-no-such-thing" shows the nothing-matches message instead of
+nothing at all. `npm run build` clean, `npm test` 88 passed.
+
+**Not verified:** the same search against the real KMZ — no such file here — and the address half on
+Windows, since the demo has no address service. **If it still finds nothing, the likely cause is the
+file, not the search:** the index covers `<name>` and `<description>` only. A KMZ whose names live in the
+attribute table (`ExtendedData`) has no searchable names and no map labels either, which would also
+explain the labels question left open on 2026-11-27. That needs reading the real file's structure.
