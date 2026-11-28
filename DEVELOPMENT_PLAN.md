@@ -2862,3 +2862,54 @@ clean, `npm test` 88 passed.
 
 **Not verified:** the delete case, which cannot run in the browser demo (`isDesktop` is false, so the
 row's × is not rendered) — it goes through the same `selected` effect, unexercised on Windows.
+
+### 2026-11-28 (bug dive) — a full pass, and what it found
+
+Scope: all of `src/` read end to end; `crates/geopoint-core/src/search.rs` and the selection path read;
+the export/preview selection checked for silent truncation (`selection.rs` passes `usize::MAX`, so the
+`limit` in `select_with` never bites on the export path); the running demo exercised with Playwright at
+1366×768 and 384×745. `tsc --noEmit` and `npm run build` clean, `npm test` 88 passed.
+
+**Fixed, each reproduced in the running app first**
+
+1. **An emptied number field took the area with it.** `Number("")` is `0`, so clearing the radius box
+   set the radius to zero — the collar read "0 features in this area", `—` for land and road, and the
+   slider jumped to 100 m, with no message. Clearing a centre field did the same to the map: the summary
+   went from `53.40000, -1.50000` to `53.40000, 0.00000` (the Gulf of Guinea). `useNumberField` now
+   holds the typed text, reports only finite numbers, and restores the real value on blur.
+2. **A typed radius ignored the slider's range.** "500" in the miles box produced a 500 mi radius while
+   the slider and the export used its 50,000 m maximum — two different circles from one control.
+   `clampRadius` now applies to typed, nudged and restored radii, and the box's `min`/`max` come from
+   the same constants.
+3. **Typing "1" in the miles box rounded 1,609.344 m to 1,609.3**, which unlit the "1.00 mi" chip that
+   had just set that radius. The rounding is gone; the chip stays lit.
+4. **A slow measurement could overwrite a newer one**, and a *failed* one left the previous count in the
+   collar beside the new area. `previewToken` discards an answer for an area that has since changed, and
+   an error clears the count instead of leaving a stale number next to an export button.
+5. **The saved-area row printed a metric radius** ("2,000 m radius") in a window that has no unit switch.
+6. **"Centre here" moved the area, not the map**: the circle sat off-screen. It flies there now.
+7. **Re-reading the dataset list re-fitted the map**, so deleting one dataset moved the view of another.
+   Fitting is now tied to a change of selection (`lastSelected`), not to a new array.
+8. **Picking an address result in draw mode threw away the outline** (`setMode("circle")`), the same bug
+   the feature hits had.
+9. **A feature whose id is null was opened as feature 0**, because `Number(null)` is `0` and only `NaN`
+   fails `Number.isInteger`. `hitFeatureId` requires a real, non-negative integer.
+
+**Investigated, not a bug**
+
+* **The Data explorer's sticky header.** Isolated the earlier note: at 1366×768 the sticky `th` occupies
+  y 374–404 inside the scroll box, rows scrolled under it are covered by an opaque background, and the
+  first fully visible row receives the click (`elementFromPoint` → `TD.name`; clicking it opened
+  "Cragside"). The old measurement was of the `thead` element, which a sticky `th` does not move, so the
+  header never swallowed a click on a row anyone could see. No change made.
+
+**Found, not fixed**
+
+1. **The restored zoom is thrown away.** `session_get` restores `zoom`, then the selection effect's
+   `fitBounds` runs on the restored dataset. Centre, radius, mode and ring survive; zoom does not.
+2. **The zoom is never saved.** The session effect does not depend on the map's zoom, so the stored
+   zoom is whatever it was when some other field last changed.
+3. **Address lookup is network-only.** Offline or refused, the panel prints the provider's own error.
+4. **No Rust was compiled or run**: no `cargo` in this sandbox. The `search.rs` reading above is a
+   reading, not a test; the delete and export paths remain unexercised on Windows.
+

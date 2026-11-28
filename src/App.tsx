@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { ChangeEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
@@ -386,6 +386,61 @@ function progressPercent(p: Progress): number | null {
 const TRACE_STEP_PX = 6;
 const MAX_TRACE_POINTS = 2_000;
 
+/** The radius control's own range, in metres, enforced everywhere it is set. */
+const RADIUS_MIN_M = 100;
+const RADIUS_MAX_M = 50_000;
+
+/** A radius from any source, kept inside the range the slider and label describe. */
+const clampRadius = (metres: number): number =>
+  Math.min(RADIUS_MAX_M, Math.max(RADIUS_MIN_M, metres));
+
+/** Anything past these is off the map as well as outside the usual range. */
+const clampLon = (lon: number): number => Math.min(180, Math.max(-180, lon));
+const clampLat = (lat: number): number => Math.min(85, Math.max(-85, lat));
+
+/**
+ * The feature id under a hit-test result, or null.
+ *
+ * `Number(null)` and `Number(undefined)` are 0 and NaN, and only the second of
+ * those fails `Number.isInteger`. A rendered feature whose id is null would
+ * otherwise be opened as feature 0.
+ */
+function hitFeatureId(hit: unknown[]): number | null {
+  const raw = (hit[0] as { properties?: { id?: unknown } } | undefined)?.properties?.id;
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : null;
+}
+
+/**
+ * A number input whose text may pass through states that are not a number yet.
+ *
+ * Emptying one of these fields used to mean `Number("") === 0`: clearing the
+ * radius box collapsed the area to zero metres, and clearing a centre field
+ * moved the map to longitude 0, both without a word. Here the field keeps what
+ * was typed, reports only finite values, and shows the real value again once it
+ * loses focus.
+ */
+function useNumberField(
+  value: number,
+  commit: (next: number) => void,
+  decimals = 2,
+): {
+  value: string;
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onBlur: () => void;
+} {
+  const [draft, setDraft] = useState<string | null>(null);
+  return {
+    value: draft ?? String(Number(value.toFixed(decimals))),
+    onChange: (event) => {
+      const text = event.target.value;
+      setDraft(text);
+      const next = Number(text);
+      if (text.trim() !== "" && Number.isFinite(next)) commit(next);
+    },
+    onBlur: () => setDraft(null),
+  };
+}
+
 
 
 /** The corner handle under a point, in a box wide enough for a trackpad. */
@@ -548,6 +603,12 @@ export default function App() {
   const [facets, setFacets] = useState<ExplorerFacets | null>(null);
   // The map is created after the session loads, so the saved zoom waits here.
   const restoredZoom = useRef<number | null>(null);
+  // The dataset the map was last fitted to. The dataset list is re-read after
+  // every import and delete; only a change of selection should move the map.
+  const lastSelected = useRef<number | null>(null);
+  // Which measurement the collar is waiting for, so a slow one cannot overwrite
+  // the answer to a newer area.
+  const previewToken = useRef(0);
 
   const setSource = useCallback((id: string, data: FeatureCollection) => {
     const source = map.current?.getSource(id);
@@ -936,8 +997,7 @@ export default function App() {
       // Only radius mode highlights a feature on hover; in draw mode the click
       // is what opens it, and a highlighted pipe under the pen is a distraction.
       if (modeRef.current === "draw") return;
-      const rawId = Number(hit[0]?.properties?.id);
-      const id = hit.length > 0 && Number.isInteger(rawId) ? rawId : null;
+      const id = hitFeatureId(hit);
       if (id === hoverId) return;
       if (hoverId !== null) {
         m.setFeatureState({ source: "features", id: hoverId }, { hover: false });
@@ -986,8 +1046,7 @@ export default function App() {
       const hit = m.queryRenderedFeatures(e.point, {
         layers: ["features-points", "features-line", "features-edge", "mark-dot", "mark-name"],
       });
-      const rawId = Number(hit[0]?.properties?.id);
-      const feature = hit.length > 0 && Number.isInteger(rawId) ? rawId : null;
+      const feature = hitFeatureId(hit);
 
       if (modeRef.current === "draw") {
         if (pressed === null || !isClick(pressed, e.point)) return;
@@ -1109,20 +1168,29 @@ export default function App() {
   }, [styleEpoch, mapReady, loadShapes]);
 
   useEffect(() => {
-    if (selected === null) return;
+    if (selected === null) {
+      lastSelected.current = null;
+      return;
+    }
     selectedRef.current = selected;
-    setDetail(null);
-    const dataset = datasets.find((d) => d.id === selected);
-    const m = map.current;
-    if (dataset?.bounds && m) {
-      const [w, s, e, n] = dataset.bounds;
-      m.fitBounds(
-        [
-          [w, s],
-          [e, n],
-        ],
-        { padding: 60, duration: 0 },
-      );
+    // A re-read of the dataset list (after an import or a delete) is not a
+    // reason to move the map; only a new selection is.
+    const fresh = lastSelected.current !== selected;
+    lastSelected.current = selected;
+    if (fresh) {
+      setDetail(null);
+      const dataset = datasets.find((d) => d.id === selected);
+      const m = map.current;
+      if (dataset?.bounds && m) {
+        const [w, s, e, n] = dataset.bounds;
+        m.fitBounds(
+          [
+            [w, s],
+            [e, n],
+          ],
+          { padding: 60, duration: 0 },
+        );
+      }
     }
     void loadShapes();
   }, [selected, datasets, loadShapes]);
@@ -1138,16 +1206,24 @@ export default function App() {
   // Preview is the whole point: know before writing.
   useEffect(() => {
     if (selected === null || !areaReady) {
+      previewToken.current += 1;
       setPreview(null);
       return;
     }
     const id = selected;
     const spec = area;
+    const token = ++previewToken.current;
     const timer = window.setTimeout(async () => {
       try {
-        setPreview(await prepareExport(id, spec));
+        const next = await prepareExport(id, spec);
+        // A newer area has been measured since: this count describes a shape
+        // that is no longer on the map.
+        if (previewToken.current === token) setPreview(next);
       } catch (e) {
-        setStatus(e instanceof Error ? e.message : String(e));
+        if (previewToken.current === token) {
+          setPreview(null);
+          setStatus(e instanceof Error ? e.message : String(e));
+        }
       }
     }, 250);
     return () => window.clearTimeout(timer);
@@ -1252,7 +1328,7 @@ export default function App() {
     } else {
       setMode("circle");
       setCenter([shape.lon, shape.lat]);
-      setRadius(shape.radius_m > 0 ? shape.radius_m : 2_000);
+      setRadius(clampRadius(shape.radius_m > 0 ? shape.radius_m : 2_000));
       map.current?.flyTo({ center: [shape.lon, shape.lat], zoom: 14, duration: 500 });
     }
   };
@@ -1537,8 +1613,16 @@ export default function App() {
           : 0;
     if (delta === 0) return;
     event.preventDefault();
-    setRadius((r) => Math.min(50_000, Math.max(100, r + delta)));
+    setRadius((r) => clampRadius(r + delta));
   };
+
+  // The three typed numbers in the Area panel, each clamped to the range the
+  // control beside it describes.
+  const radiusField = useNumberField(lengthFromSi(radius, LENGTH_UNIT), (miles) =>
+    setRadius(clampRadius(lengthInSi(miles, LENGTH_UNIT))),
+  );
+  const lonField = useNumberField(center[0], (lon) => setCenter([clampLon(lon), center[1]]), 6);
+  const latField = useNumberField(center[1], (lat) => setCenter([center[0], clampLat(lat)]), 6);
 
   // One deliberate search. The provider is rate-limited and cached in Rust, so
   // repeating a result set costs nothing and two presses cannot exceed 1 req/s.
@@ -1595,10 +1679,11 @@ export default function App() {
     }
   };
 
-  // A found place becomes the same centre a map click sets.
+  // A found place becomes the same centre a map click sets — in radius mode.
+  // It used to switch modes first, so picking an address threw away an outline
+  // being drawn, which is the bug the feature hits had.
   const goToAddress = (place: AddressResult) => {
-    setMode("circle");
-    setCenter([place.lon, place.lat]);
+    if (modeRef.current === "circle") setCenter([place.lon, place.lat]);
     map.current?.flyTo({ center: [place.lon, place.lat], zoom: 14, duration: 600 });
   };
 
@@ -1956,21 +2041,11 @@ export default function App() {
                 <div className="grid2">
                   <label>
                     Longitude (°)
-                    <input
-                      type="number"
-                      step="0.0001"
-                      value={center[0]}
-                      onChange={(e) => setCenter([Number(e.target.value), center[1]])}
-                    />
+                    <input type="number" step="0.0001" {...lonField} />
                   </label>
                   <label>
                     Latitude (°)
-                    <input
-                      type="number"
-                      step="0.0001"
-                      value={center[1]}
-                      onChange={(e) => setCenter([center[0], Number(e.target.value)])}
-                    />
+                    <input type="number" step="0.0001" {...latField} />
                   </label>
                 </div>
               </details>
@@ -1998,8 +2073,8 @@ export default function App() {
                       tenth of a metre, which is all the readout shows. */}
                   <input
                     type="range"
-                    min={100}
-                    max={50000}
+                    min={RADIUS_MIN_M}
+                    max={RADIUS_MAX_M}
                     step="any"
                     value={radius}
                     onKeyDown={nudgeRadius}
@@ -2012,15 +2087,11 @@ export default function App() {
                       fine as the slider's own readout. */}
                   <input
                     type="number"
-                    min={0.06}
+                    min={lengthFromSi(RADIUS_MIN_M, LENGTH_UNIT)}
+                    max={lengthFromSi(RADIUS_MAX_M, LENGTH_UNIT)}
                     step="0.01"
                     aria-label="Radius in miles"
-                    value={Number(lengthFromSi(radius, LENGTH_UNIT).toFixed(2))}
-                    onChange={(e) =>
-                      setRadius(
-                        Math.round(lengthInSi(Number(e.target.value), LENGTH_UNIT) * 10) / 10,
-                      )
-                    }
+                    {...radiusField}
                   />
                   <span className="unit">mi</span>
                 </div>
@@ -2250,7 +2321,7 @@ export default function App() {
                     <span>
                       {saved.shape.kind === "polygon"
                         ? `${saved.shape.ring.length} corners`
-                        : `${Math.round(saved.shape.radius_m).toLocaleString()} m radius`}
+                        : `${formatLength(saved.shape.radius_m, LENGTH_UNIT)} radius`}
                       {saved.dataset_name ? ` · ${saved.dataset_name}` : ""}
                     </span>
                   </button>
@@ -2708,7 +2779,11 @@ export default function App() {
               </button>
               <button
                 className="ghost"
-                onClick={() => detail.centroid && setCenter(detail.centroid)}
+                onClick={() => {
+                  if (!detail.centroid) return;
+                  setCenter(detail.centroid);
+                  map.current?.flyTo({ center: detail.centroid, zoom: 14, duration: 500 });
+                }}
                 disabled={!detail.centroid}
               >
                 Centre here
