@@ -1491,5 +1491,6 @@ of the three words; a genuinely new kind (a `Model`, a `GeometryCollection`) sti
 option, printed as the file spells it, until it is given a word. The count on an option is now the
 total the table will show for it, which the tests assert for the demo data.
 
-**Not verified.** The SQL was not compiled in this environment (no Rust toolchain); `cargo test` in
-CI is what confirms it.
+**Verified.** No Rust toolchain here, but the push ran CI (run 46173181656): `cargo test
+--workspace` passed, including `a_kind_filter_covers_every_name_that_reads_as_that_word`, and the
+clippy and format steps passed before it.

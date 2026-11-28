@@ -3277,5 +3277,7 @@ in the Type column. `tsc --noEmit` clean, `npm run build` clean, `npm test` 95 p
 including the new `geometry.test.ts`, which also checks that each demo option's count equals the
 number of rows it returns).
 
-**Not verified.** The Rust side was not compiled here (no toolchain in this sandbox); the clause and
-its test are checked by `cargo test` in CI, and this entry will be corrected if that run fails.
+**Verified in CI as well.** This sandbox has no Rust toolchain, so the clause and its test could
+not be compiled here. The push ran GitHub Actions (run 46173181656, commit `39c8c3f`): front-end
+build, test and lint passed, `cargo test --workspace` passed with the new test, and the Windows
+shell job passed. The SQL is therefore compiled and exercised, not only reasoned about.
