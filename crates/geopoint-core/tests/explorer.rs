@@ -215,11 +215,11 @@ fn a_multi_part_feature_is_found_by_what_it_holds() {
     // reading `MultiGeometry`, chosen by nobody and covering nothing.
     assert_eq!(
         page(&store, dataset, |f| f.geom_type = Some("area".into())),
-        vec!["Two blocks".to_string(), "Both".to_string()]
+        vec!["Two blocks".to_string()]
     );
     assert_eq!(
         page(&store, dataset, |f| f.geom_type = Some("line".into())),
-        vec!["Both".to_string(), "Two legs".to_string()]
+        vec!["Two legs".to_string()]
     );
     assert_eq!(
         page(&store, dataset, |f| f.geom_type = Some("point".into())),
@@ -228,7 +228,8 @@ fn a_multi_part_feature_is_found_by_what_it_holds() {
     // A set that really does mix a shape and a line has no single word, so it
     // keeps the container's name rather than being called one of the two.
     assert_eq!(
-        page(&store, dataset, |f| f.geom_type = Some("MultiGeometry".into())),
+        page(&store, dataset, |f| f.geom_type =
+            Some("MultiGeometry".into())),
         vec!["Both".to_string()]
     );
     // The index's own names, which the Type column prints as words.

@@ -466,10 +466,9 @@ fn ingest_text<O: IngestObserver>(
                             c.multi_depth = Some(stack.len());
                         }
                     }
-                    if let (Some(depth), Some(part)) = (c.multi_depth, multi_part(&local)) {
-                        if stack.len() == depth + 1 {
-                            c.parts.push(part);
-                        }
+                    let direct = c.multi_depth.is_some_and(|depth| stack.len() == depth + 1);
+                    if direct {
+                        c.parts.extend(multi_part(&local));
                     }
                     if local == "Track" {
                         // A new track starts a new path; MultiTrack must not be
@@ -1114,11 +1113,11 @@ fn finalise(c: Capture, folder_path: Vec<String>) -> Feature {
         address: c.address,
         style_url: c.style_url,
         geom_type: match c.geom.as_ref() {
-            Some((qname, local)) if local == "MultiGeometry" => {
+            Some((qname, local)) if local == "MultiGeometry" => Some(
                 crate::tree::multi_geometry_name(&c.parts)
                     .map(str::to_string)
-                    .unwrap_or_else(|| qname.clone())
-            }
+                    .unwrap_or_else(|| qname.clone()),
+            ),
             Some((qname, _)) => Some(qname.clone()),
             None => None,
         },

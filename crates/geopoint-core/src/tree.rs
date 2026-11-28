@@ -426,9 +426,7 @@ impl Document {
                 // A `MultiGeometry` is a container, not a shape: its polygons
                 // and lines are the parts, and a direct `Polygon` is only the
                 // simplest case of the same walk.
-                "MultiGeometry" => {
-                    self.collect_parts(g, &mut rings, &mut multi_paths, &mut parts)
-                }
+                "MultiGeometry" => self.collect_parts(g, &mut rings, &mut multi_paths, &mut parts),
                 "Polygon" => self.collect_polygon_rings(g, &mut rings),
                 _ => {}
             }
