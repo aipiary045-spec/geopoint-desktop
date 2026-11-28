@@ -128,6 +128,15 @@ jobs:
             a restored session, "show in folder" / "open in Google Earth", and CSV
             plus a printable HTML summary of the area.
 
+            **New in v0.1.7:** the map is satellite imagery with roads on it, and it
+            opens that way. Esri World Imagery underneath, Esri's road and place-name
+            overlay on top: a pad fence, a lease boundary and a treeline are all visible
+            from the air, and the road linework is what picks one field out of the next.
+            Street and the offline grid are still one click away on the map itself. The
+            units picker is gone — the window reads acres for land and miles for length,
+            and the scale bar and the radius box now follow that too instead of staying
+            in metres under an imperial label.
+
             **New in v0.1.6:** the map was hard to read, so it was redrawn. Pipelines
             are drawn as infrastructure now — a pale casing under a dark core, twice
             the old weight — so a pipe reads as a pipe instead of a gray hairline,
@@ -154,10 +163,11 @@ jobs:
             `radiusM` (as the explorer query already does), and two unit tests pin both
             payload shapes so it cannot regress silently.
 
-            **No internet needed.** The map opens on the built-in offline lat/lon
-            grid and requests no tiles, so importing, picking an area, previewing
-            and exporting all work with the network unplugged. Street tiles are an
-            opt-in toggle, and the app never needs them.
+            **The map needs the internet; the work does not.** Imagery and road tiles
+            are fetched as you pan, and with no connection the map is blank paper until
+            you press Offline in the map's own switch, which draws a lat/lon grid and
+            requests nothing at all. Importing, picking an area, previewing and
+            exporting all work with the network unplugged.
 
             **Fixed in this build:** v0.1.2 (and v0.1.0) opened on
             `http://localhost:1420` and showed "localhost refused to connect". A

@@ -74,12 +74,14 @@ pub struct Session {
     pub mode: Option<String>,
     pub ring: Vec<(f64, f64)>,
     pub clip: bool,
-    /// `"street"` or `"offline"`.
+    /// `"satellite"`, `"street"` or `"offline"`.
     pub basemap: Option<String>,
-    /// Display unit ids from the front end's unit table (`m`, `km`, `ft`, `mi`).
-    /// A preference only: the index always stores metres and square metres.
+    /// Display unit ids (`m`, `km`, `ft`, `mi`). A preference only: the index
+    /// always stores metres and square metres. The window is imperial now and
+    /// writes `"mi"`; the field stays so an older file still loads.
     pub length_unit: Option<String>,
-    /// Display unit ids (`m2`, `ha`, `acre`, `km2`, `sqmi`).
+    /// Display unit ids (`m2`, `ha`, `acre`, `km2`, `sqmi`); the window writes
+    /// `"acre"` and reads neither back.
     pub area_unit: Option<String>,
 }
 

@@ -229,8 +229,8 @@ input::placeholder { color: #8b958d; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .radius { display: grid; grid-template-columns: 1fr 92px 12px; gap: 8px; align-items: center; }
-/* The box beside the slider works in metres whatever unit the label above
-   reads in, so it says so rather than leaving "2000" to be guessed at. */
+/* The box beside the slider is in the same unit as the label above; the suffix
+   says which, rather than leaving the number to be guessed at. */
 .radius .unit { font-size: 12px; color: var(--ink-muted); }
 
 /* Results are a printed list: a rule between rows, no boxes. */

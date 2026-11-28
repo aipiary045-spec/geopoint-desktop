@@ -1166,3 +1166,99 @@ labels are unchanged, and clicking the "Millbrook Common" label opens the inspec
 **Not verified:** an unnamed pad in a real KMZ, dense fields, and a ring-shaped pad whose centroid
 would fall inside its hole — the mark would land in the middle of the hole, which is the one shape
 where an area centroid is the wrong answer.
+
+## ADR-031 — The base map is imagery with roads on it, and it opens that way
+
+**Status.** Accepted (2026-11-28). Supersedes the base-map choice in ADR-027 (street by default,
+Sentinel-2 as the satellite option) and the "a normal run makes no network requests" position
+recorded there.
+
+**Context.** ADR-027 made the pale Positron street style the default and offered the Sentinel-2
+mosaic as the satellite option, rejecting Esri World Imagery on licence grounds. Living with that
+produced a plain verdict: the map still did not do the job. Sentinel-2 is a seasonal 10 m composite —
+farmland, forest and water in four colours, with no roads, no place names and no pad fences on it — so
+it can say "this is the general area" and nothing else, at exactly the zoom where a lease boundary
+needs to be read against a treeline. Positron is a drawing of the roads, not the ground. The request
+that followed was specific: a satellite map that shows roads, and make it the default.
+
+**Decision.** The default base map is **Esri World Imagery with the World Transportation overlay on
+top** — two raster sources in one MapLibre style, imagery underneath, the transparent road and
+place-name overlay above it. Keyless, global, z0–z19, about 0.3 m per pixel in settled country. The
+overlay is the part that earns its place: at the zoom a pad is drawn at, its grey linework and labels
+are the only thing that separates one green field from the next.
+
+Street (OpenFreeMap Positron) and Offline (the graticule, no requests) stay exactly as they were, one
+click away in the map's own switch — street for a slow link and for road names the raster overlay
+drops at continental zoom, offline for a machine with no network.
+
+**The licence, stated plainly.** Esri's basemap services are licensed for use with an ArcGIS
+subscription and exclude commercial redistribution of the tiles; they are not public-domain data, and
+this app has no key store. That is the same class of restriction the Sentinel-2 mosaic carried
+(CC BY-NC-SA 4.0, non-commercial), so the change does not make the position worse — but it does not
+make it clean either, and it is recorded in the switch's tooltip, in the map's attribution control and
+in the collar rather than only here. **A commercial rollout needs a key:** ArcGIS, MapTiler or Stadia
+all serve imagery with a road overlay, and the swap is two tile URLs plus one host in the Tauri CSP.
+
+**Why the earlier rejection was reversed.** ADR-027 rejected Esri partly because the service is "not
+intended for third-party tiles". That is still true of a keyless application. What changed is the
+weighting: imagery with no roads on it was rejected in use for the job it was installed to do, while
+the licence question is a commercial-licensing decision that a paid tile plan answers. Shipping the
+map that works and stating the terms beats shipping the map that does not.
+
+**Consequences.** The default now needs a connection, and with none the map is paper until Offline is
+pressed; import, drawing, preview and export are unaffected. Tiles are JPEG at about 10 KB each and
+the road overlay is a second request per tile, so the request count roughly doubles per pan; MapLibre
+overzooms past z19 instead of asking for tiles the service would only enlarge. Imagery currency is
+whatever Esri's contributors last flew, which is not uniform — 0.3 m in Texas, less in the North Sea.
+Nothing about imagery reaches an export: the KMZ still carries the KML source and the drawn geometry.
+
+**Alternatives rejected.** Sentinel-2 plus a separate OSM road overlay (the 10 m mosaic is not a
+locator at lease scale, and OSM's tile server is donated capacity with a usage policy a webview cannot
+meet); MapTiler and Stadia satellite (the right answer for a commercial rollout, but each needs a key
+and a paid plan and this app has no key store); Google and Bing imagery (prohibited by their terms);
+USGS/NAIP (United States only, no roads, enormous tiles).
+
+**Verified** in Chromium at 1366 × 768 on the demo dataset: 48 `server.arcgisonline.com` tile
+requests, all 200; imagery, road linework and place names all render; the switch opens with Satellite
+pressed; the collar reads "Esri World Imagery · roads"; the attribution control sits clear of the
+switch; no 4xx resource. `npm run build` clean, 88 tests pass.
+
+**Not verified.** WebView2 honouring the widened CSP (Chromium only), Esri's rate behaviour on a
+metered link, imagery coverage at the user's own fields, and the licence position for commercial
+distribution.
+
+## ADR-032 — Imperial only: acres and miles, no unit picker
+
+**Status.** Accepted (2026-11-28). Supersedes the display-unit picker added for the 2026-11-26 units
+change and the unit-switching half of ADR-028.
+
+**Context.** The picker existed because field data can be read by someone who talks in acres and
+miles and by someone who talks in hectares and kilometres. In use the answer was simply "we work in
+imperial, we don't need to switch". A control that only ever holds one value is worse than no
+control: it is a thing to mis-set, a question to answer, and another row in a panel that is meant to
+stay short enough to fit a 1366 × 768 window without scrolling.
+
+**Decision.** Two fixed display units, as constants in `src/App.tsx`: `LENGTH_UNIT = "mi"` and
+`AREA_UNIT = "acre"`. The Setup section that held the two pickers is gone, and so are the imports
+that fed it. `src/units.ts` keeps its whole table — every factor, every formatter, every test —
+because the conversions are what the display runs on; only the choice is removed.
+
+Three things had to follow the decision rather than be left metric:
+
+* **The scale bar** (`mapwidgets.scaleBar`) now picks 1/2/5 × 10ⁿ feet up to 2,000 ft, then half-mile
+  and whole-mile steps, labelled `ft` and `mi`. A bar reading "2 km" under a panel reading "1.24 mi"
+  asks the reader to convert in their head, which is the work the panel exists to save.
+* **The radius box** beside the slider now shows miles, to two decimals, instead of metres with an
+  `m` suffix. It was the one control that stayed metric whatever the panel said; the slider still
+  counts metres internally because the index and the Rust area maths do.
+* **The default radius** is one mile (1,609.344 m), so a fresh window opens on "1.00 mi" rather than
+  converting 2,000 m into "1.24 mi" for no reason.
+
+**Consequences.** A metric reader has no path any more; that is the decision, and it is what the users
+of this build asked for. `prefs.json` still carries `length_unit`/`area_unit` and the window still
+writes `"mi"` and `"acre"` into them, so an older file is neither refused nor reinterpreted; nothing
+reads them back. The PDF and the workbook used to say the window could display six units — their
+"Units" note now says acres and miles, because that is what the window shows.
+
+**Not verified.** No WebView2 window here, so the miles box and the imperial scale bar were exercised
+only in the Chromium preview.

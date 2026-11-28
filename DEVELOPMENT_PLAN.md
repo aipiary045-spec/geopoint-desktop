@@ -2704,3 +2704,48 @@ release.
 
 **Not verified:** neither artefact has been launched — there is no Windows machine here — so a
 first-run problem is still possible, and the map changes are only checked in Chromium, not WebView2.
+
+### 2026-11-28 (base map, units) — imagery with roads, and no unit switch
+
+Two complaints with one cause each: the map was not the ground, and the panel asked a question nobody
+wanted to answer twice. ADR-031 and ADR-032 record the reasoning.
+
+**Changed (`src/App.tsx`, `src/mapwidgets.ts`, `src-tauri/tauri.conf.json`):**
+
+* **Satellite is now Esri World Imagery with the World Transportation overlay over it**, and it is the
+  base map the window opens on. Two raster sources in one style: imagery at `maxzoom` 19, then the
+  transparent road and place-name tiles above it. Keyless, about 0.3 m per pixel in settled country,
+  and the outline of a pad's fence is legible at the zoom it is drawn at. The Sentinel-2 mosaic it
+  replaces is gone — 10 m, seasonal, and nothing on it but colour.
+* `BASEMAP_OPTIONS` reordered with Satellite first; the switch, the three hints and the collar
+  ("Esri World Imagery · roads") all follow it. Street and Offline are unchanged and still one click
+  away.
+* **CSP** in `src-tauri/tauri.conf.json` swaps `https://tiles.maps.eox.at` for
+  `https://server.arcgisonline.com` in `img-src` and `connect-src`. Nothing else is allowed.
+* Attribution is two short strings — "Imagery: Esri, Vantor, Earthstar Geographics, GIS User
+  Community" and "Roads: Esri, HERE, Garmin, OpenStreetMap" — chosen so the expanded control stays on
+  one line beside the base-map switch at 1366 wide instead of covering it.
+* **Units are fixed**: `LENGTH_UNIT = "mi"`, `AREA_UNIT = "acre"`, and the Setup section with the two
+  pickers is deleted along with the four imports that fed it. The session still writes `length_unit`
+  and `area_unit` (now the constants) so an old `prefs.json` neither fails nor is reinterpreted.
+* `scaleBar` in `src/mapwidgets.ts` is imperial: 1/2/5 × 10ⁿ feet to 2,000 ft, then half-mile and
+  whole-mile steps, `ft` under a mile and `mi` above. Its tests moved with it.
+* The radius box beside the slider is in miles now, two decimals, instead of metres under an imperial
+  label; the default radius is one mile, so a fresh window reads "1.00 mi" rather than "1.24 mi".
+* The PDF's and the workbook's "Units" note now says acres and miles — it still claimed the window
+  could show six units.
+
+**Verified:** `npm test` **88 passed**, `npm run build` clean (tsc + vite). In Chromium through the
+preview, at 1366 × 768 on the demo dataset: 48 `server.arcgisonline.com` tile requests, all 200, 15
+imagery and 13 road tiles in the first viewport; imagery, road linework and place names render;
+Satellite is the pressed segment on load and the collar reads "Esri World Imagery · roads"; the radius
+reads "1.00 mi" with `mi` in the box and the four preset chips read 0.25 / 1.00 / 5.00 / 25.00 mi;
+the scale bar reads "2 mi"; no Units section anywhere in the panel; no 4xx resource in
+`performance.getEntriesByType("resource")`. The attribution control's box starts at x=741 against the
+switch's right edge at x=619, i.e. clear of it. Screenshots: `satellite-default.png`,
+`satellite-default-1366.png`.
+
+**Not verified:** WebView2 with this CSP (Chromium only), Esri's behaviour on a metered or blocked
+link, whether the imagery over this user's own fields is current or high enough resolution, and the
+miles radius box on a real trackpad. The Esri terms are recorded in ADR-031: fine for internal use
+with attribution, not clean for commercial distribution without a key.

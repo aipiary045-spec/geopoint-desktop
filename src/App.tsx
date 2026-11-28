@@ -64,20 +64,21 @@ import {
   scaleBar,
 } from "./mapwidgets";
 import type { AreaUnit, LengthUnit } from "./units";
-import {
-  AREA_UNITS,
-  LENGTH_UNITS,
-  areaUnitLabel,
-  formatArea,
-  formatLength,
-  isAreaUnit,
-  isLengthUnit,
-  lengthUnitLabel,
-  radiusPresets,
-} from "./units";
+import { formatArea, formatLength, lengthFromSi, lengthInSi, radiusPresets } from "./units";
 
 type Mode = "circle" | "draw";
 type Basemap = "street" | "satellite" | "offline";
+
+/**
+ * The one set of display units: imperial, everywhere.
+ *
+ * Acres for land and miles for length, which is how a lease, a pad and a
+ * pipeline are described on a US field sheet. Nothing else offers a conversion:
+ * the index keeps metres and square metres, so these decide only what the
+ * preview, the explorer, the inspector and the radius control print.
+ */
+const LENGTH_UNIT: LengthUnit = "mi";
+const AREA_UNIT: AreaUnit = "acre";
 
 /**
  * Where the base maps come from.
@@ -89,11 +90,20 @@ type Basemap = "street" | "satellite" | "offline";
  * policy asks applications to identify themselves with a User-Agent, which a
  * webview cannot set.
  *
- * **Satellite** is the Sentinel-2 cloudless mosaic from EOX: keyless, global,
- * about 10 m per pixel. It is licensed CC BY-NC-SA 4.0, so it is free for
- * non-commercial use and needs a paid licence to ship commercially. A provider
- * that covers commercial use (Stadia's Alidade Satellite, MapTiler) costs an API
- * key and a paid plan; that swap is this one URL, plus the host in the Tauri CSP.
+ * **Satellite** is the default, and it is two layers: Esri's World Imagery
+ * underneath with the World Transportation overlay drawn on top, which is what
+ * puts roads and place names on the photograph. Imagery alone was the complaint:
+ * a seasonal 10 m composite of farmland is a colour field, and a lease boundary
+ * on it cannot be found by eye. This one is about 0.3 m per pixel in settled
+ * country, so a pad's fence line is legible from zoom 15 up, and the road
+ * overlay is thin grey linework that reads on green fields and red roofs alike.
+ *
+ * Esri's terms of use are the honest caveat: the ArcGIS basemap services are
+ * licensed for use with an ArcGIS subscription and exclude commercial
+ * redistribution, the same class of restriction the Sentinel-2 mosaic it
+ * replaced carried (CC BY-NC-SA 4.0, non-commercial, and no roads). A
+ * commercial rollout wants an ArcGIS, MapTiler or Stadia key; that swap is the
+ * two URLs below plus the host in the Tauri CSP, and nothing else changes.
  */
 /* Positron, not Liberty: Liberty draws coloured roads, land use and dense
    labels, which is exactly what fights a 1.7 px ink line on top of it. Positron
@@ -101,8 +111,9 @@ type Basemap = "street" | "satellite" | "offline";
    `bright`, `liberty` and `dark` are the same URL with a different last word. */
 const STREET_STYLE = "https://tiles.openfreemap.org/styles/positron";
 
-const SATELLITE_ATTRIBUTION =
-  "Sentinel-2 cloudless by EOX IT Services GmbH (contains modified Copernicus Sentinel data)";
+/* Short enough to sit on one line beside the base-map switch at 1366 wide. */
+const IMAGERY_ATTRIBUTION = "Imagery: Esri, Vantor, Earthstar Geographics, GIS User Community";
+const ROADS_ATTRIBUTION = "Roads: Esri, HERE, Garmin, OpenStreetMap";
 
 /* Glyphs for the map's own text — the labels that run along a pipeline. The
    street style carries this URL itself; the two styles built here have to. */
@@ -114,16 +125,32 @@ const SATELLITE_STYLE: maplibregl.StyleSpecification = {
   sources: {
     imagery: {
       type: "raster",
-      // WMTS RESTful path is {TileMatrix}/{TileRow}/{TileCol}, i.e. {z}/{y}/{x}.
+      // The ArcGIS tile path is {z}/{row}/{col}, i.e. {z}/{y}/{x}.
       tiles: [
-        "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       ],
       tileSize: 256,
-      maxzoom: 14,
-      attribution: SATELLITE_ATTRIBUTION,
+      // Past 19 the service hands back the same photograph enlarged, so let
+      // MapLibre overzoom its own copy instead of asking for it.
+      maxzoom: 19,
+      attribution: IMAGERY_ATTRIBUTION,
+    },
+    roads: {
+      type: "raster",
+      tiles: [
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+      ],
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: ROADS_ATTRIBUTION,
     },
   },
-  layers: [{ id: "imagery", type: "raster", source: "imagery" }],
+  layers: [
+    { id: "imagery", type: "raster", source: "imagery" },
+    // Over the photograph, never under it: the overlay's tiles are mostly
+    // transparent, and roads you cannot see are the problem this solved.
+    { id: "roads", type: "raster", source: "roads" },
+  ],
 };
 
 /** Paper, and nothing else: the graticule is drawn as an overlay. */
@@ -151,14 +178,14 @@ function styleFor(basemap: Basemap): maplibregl.StyleSpecification | string {
  */
 const BASEMAP_OPTIONS: { id: Basemap; label: string; hint: string }[] = [
   {
+    id: "satellite",
+    label: "Satellite",
+    hint: "Aerial imagery from Esri, with roads and place names drawn on top. Needs a connection.",
+  },
+  {
     id: "street",
     label: "Street",
     hint: "Roads and labels from OpenFreeMap, drawn from OpenStreetMap data. Needs a connection.",
-  },
-  {
-    id: "satellite",
-    label: "Satellite",
-    hint: "Sentinel-2 cloudless by EOX, about 10 m per pixel. CC BY-NC-SA 4.0 — non-commercial use. Needs a connection.",
   },
   {
     id: "offline",
@@ -415,7 +442,7 @@ export default function App() {
   const cursorCoords = useRef<HTMLSpanElement | null>(null);
   const gridStep = useRef(graticuleStep(6));
   // Read by `style.load`, which is not re-created when the base map changes.
-  const basemapRef = useRef<Basemap>("street");
+  const basemapRef = useRef<Basemap>("satellite");
   const appliedStyle = useRef<Basemap | null>(null);
 
   // Two panes. The panel was nine sections in one 340 px column: a scroll
@@ -425,7 +452,8 @@ export default function App() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [center, setCenter] = useState<[number, number]>([-1.5, 53.4]);
-  const [radius, setRadius] = useState(2000);
+  // One mile, so the panel opens on a round number in the units it reads.
+  const [radius, setRadius] = useState(1_609.344);
   const [mode, setMode] = useState<Mode>("circle");
   // Tracing used to need Shift held during the drag, which is awkward with a
   // trackpad in one hand. The panel arms the pen instead, for one outline.
@@ -467,20 +495,19 @@ export default function App() {
   const [detail, setDetail] = useState<FeatureDetail | null>(null);
   const [savedAreas, setSavedAreas] = useState<SavedArea[]>([]);
   const [areaName, setAreaName] = useState("");
-  // The offline grid is the default so a normal run makes no network requests.
-  // Street tiles are opt-in and everything else works without a connection.
-  // Street by default: a map with no roads on it is not a map. The offline grid
-  // is still one click away and still the fallback when there is no connection.
-  const [basemap, setBasemap] = useState<Basemap>("street");
+  // Imagery with roads on it, first: the job is finding a pad or a pipeline in
+  // country the reader knows from the air. Street and the offline grid stay one
+  // click away, for a slow connection and for none at all.
+  const [basemap, setBasemap] = useState<Basemap>("satellite");
   // Bumped whenever a style finishes loading, so the data layers are refilled
   // after a base-map switch has thrown them away with the old style.
   const [styleEpoch, setStyleEpoch] = useState(0);
   // Read inside map callbacks, which are created once.
   basemapRef.current = basemap;
-  // Display units only: the index keeps square metres and metres, so changing
-  // these rewrites no measurement and no saved area.
-  const [lengthUnit, setLengthUnit] = useState<LengthUnit>("km");
-  const [areaUnit, setAreaUnit] = useState<AreaUnit>("ha");
+  // No unit switch: the people this is for read acres and miles, and a picker is
+  // one more thing to get wrong. The index still stores metres and square
+  // metres, so the constants above only decide what gets printed.
+
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [diag, setDiag] = useState<Diagnostics | null>(null);
@@ -1113,8 +1140,6 @@ export default function App() {
         if (s.basemap === "street" || s.basemap === "satellite" || s.basemap === "offline") {
           setBasemap(s.basemap);
         }
-        if (isLengthUnit(s.length_unit)) setLengthUnit(s.length_unit);
-        if (isAreaUnit(s.area_unit)) setAreaUnit(s.area_unit);
         if (s.dataset_id !== null) setSelected(s.dataset_id);
       } catch (e) {
         setStatus(e instanceof Error ? e.message : String(e));
@@ -1141,8 +1166,10 @@ export default function App() {
       ring,
       clip,
       basemap,
-      length_unit: lengthUnit,
-      area_unit: areaUnit,
+      // Written so an older session file still reads, though nothing reads them
+      // back any more: the units are fixed.
+      length_unit: LENGTH_UNIT,
+      area_unit: AREA_UNIT,
     };
     const timer = window.setTimeout(() => {
       void sessionPut(session).catch((e) =>
@@ -1150,7 +1177,7 @@ export default function App() {
       );
     }, 700);
     return () => window.clearTimeout(timer);
-  }, [selected, center, radius, mode, ring, clip, basemap, lengthUnit, areaUnit, mapReady]);
+  }, [selected, center, radius, mode, ring, clip, basemap, mapReady]);
 
   const onSaveArea = async () => {
     if (selected === null || !areaReady) return;
@@ -1847,19 +1874,19 @@ export default function App() {
                   read: a quarter mile for an imperial reader, 250 m for a
                   metric one. The slider stays for everything in between. */}
               <div className="presets" role="group" aria-label="Radius presets">
-                {radiusPresets(lengthUnit).map((metres) => (
+                {radiusPresets(LENGTH_UNIT).map((metres) => (
                   <button
                     key={metres}
                     className={Math.abs(radius - metres) < 1e-6 ? "chip on" : "chip"}
                     aria-pressed={Math.abs(radius - metres) < 1e-6}
                     onClick={() => setRadius(metres)}
                   >
-                    {formatLength(metres, lengthUnit)}
+                    {formatLength(metres, LENGTH_UNIT)}
                   </button>
                 ))}
               </div>
               <label>
-                Radius <span className="label-value">{formatLength(radius, lengthUnit)}</span>
+                Radius <span className="label-value">{formatLength(radius, LENGTH_UNIT)}</span>
                 <div className="radius">
                   {/* Exact metres, not a 100 m grid: a mile is 1,609.344 m, and
                       a fixed step pulled the thumb to 1,600 and dropped the
@@ -1874,17 +1901,24 @@ export default function App() {
                     onKeyDown={nudgeRadius}
                     onChange={(e) => setRadius(Math.round(Number(e.target.value) * 10) / 10)}
                   />
-                  {/* A mile is 1,609.344 m, so the field has to accept a
-                      fractional radius; it shows one decimal rather than four. */}
+                  {/* The same unit as the label above, for the first time: the
+                      slider counts metres because the index does, and this box
+                      converts so nothing in the panel has to be read in two
+                      systems at once. Two decimals is a 32 m step, which is as
+                      fine as the slider's own readout. */}
                   <input
                     type="number"
-                    min={10}
-                    step="any"
-                    aria-label="Radius in metres"
-                    value={Number(radius.toFixed(1))}
-                    onChange={(e) => setRadius(Number(e.target.value))}
+                    min={0.06}
+                    step="0.01"
+                    aria-label="Radius in miles"
+                    value={Number(lengthFromSi(radius, LENGTH_UNIT).toFixed(2))}
+                    onChange={(e) =>
+                      setRadius(
+                        Math.round(lengthInSi(Number(e.target.value), LENGTH_UNIT) * 10) / 10,
+                      )
+                    }
                   />
-                  <span className="unit">m</span>
+                  <span className="unit">mi</span>
                 </div>
               </label>
               <p className="hint">Click the map to move the centre.</p>
@@ -2175,43 +2209,7 @@ export default function App() {
             enough that the area controls and the export readout fit a
             1366×768 window without scrolling past them. */}
         <details className="setup">
-          <summary>Setup — units, storage, first-run check</summary>
-
-        <section>
-          <h2>Units</h2>
-          <div className="row2">
-            <label>
-              Land
-              <select
-                value={areaUnit}
-                onChange={(e) => setAreaUnit(e.target.value as AreaUnit)}
-              >
-                {AREA_UNITS.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {areaUnitLabel(unit)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Length
-              <select
-                value={lengthUnit}
-                onChange={(e) => setLengthUnit(e.target.value as LengthUnit)}
-              >
-                {LENGTH_UNITS.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {lengthUnitLabel(unit)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <p className="hint">
-            Used by the preview, the explorer and the inspector. The index always stores
-            square metres and metres, so switching a unit never rewrites a measurement.
-          </p>
-        </section>
+          <summary>Setup — storage, first-run check</summary>
 
         <section>
           <div className="section-head">
@@ -2352,9 +2350,9 @@ export default function App() {
           <div className="reading-detail">
             {preview && (
               <p className="figures">
-                {formatArea(preview.totals.area_m2, areaUnit)} land
+                {formatArea(preview.totals.area_m2, AREA_UNIT)} land
                 <i>·</i>
-                {formatLength(preview.totals.length_m, lengthUnit)} road
+                {formatLength(preview.totals.length_m, LENGTH_UNIT)} road
                 <i>·</i>
                 {preview.totals.polygons} poly / {preview.totals.lines} line /{" "}
                 {preview.totals.points} pt
@@ -2519,8 +2517,8 @@ export default function App() {
                         <td className="name">{row.name ?? "(no name)"}</td>
                         <td className="dim">{row.folder ?? "—"}</td>
                         <td className="dim">{row.geom_type ?? "—"}</td>
-                        <td className="num">{formatArea(row.area_m2, areaUnit)}</td>
-                        <td className="num">{formatLength(row.length_m, lengthUnit)}</td>
+                        <td className="num">{formatArea(row.area_m2, AREA_UNIT)}</td>
+                        <td className="num">{formatLength(row.length_m, LENGTH_UNIT)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -2577,11 +2575,11 @@ export default function App() {
               </div>
               <div>
                 <dt>Land</dt>
-                <dd>{formatArea(detail.area_m2, areaUnit)}</dd>
+                <dd>{formatArea(detail.area_m2, AREA_UNIT)}</dd>
               </div>
               <div>
                 <dt>Length</dt>
-                <dd>{formatLength(detail.length_m, lengthUnit)}</dd>
+                <dd>{formatLength(detail.length_m, LENGTH_UNIT)}</dd>
               </div>
               {detail.centroid && (
                 <div>
@@ -2736,7 +2734,7 @@ export default function App() {
             {basemap === "offline"
               ? "Offline grid · no tiles"
               : basemap === "satellite"
-                ? "Sentinel-2 imagery · EOX"
+                ? "Esri World Imagery · roads"
                 : "OpenFreeMap · OpenStreetMap data"}
           </span>
         </div>

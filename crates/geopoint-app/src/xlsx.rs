@@ -9,7 +9,7 @@
 //! different sets.
 //!
 //! Numbers stay in SI (square metres and metres), the units the index stores.
-//! The window can print them in hectares, acres, square miles, feet or miles,
+//! The window reads them as acres and miles,
 //! but a workbook is read by other people and other machines, so it states one
 //! unit and says so in every sheet that uses it.
 
@@ -313,7 +313,7 @@ impl Library {
                  not a geodetic result."
                     .to_string(),
             ),
-            ("Units", "Square metres and metres. The window can display the same figures in hectares, acres, square kilometres, square miles, feet or miles.".to_string()),
+            ("Units", "Square metres and metres. GeoPoint's window shows the same figures as acres for land and miles for length.".to_string()),
             ("Left out", left_out),
             ("Preserved but not modelled", unmodelled),
             (

@@ -31,15 +31,16 @@ describe("graticuleStep", () => {
 });
 
 describe("scaleBar", () => {
-  it("names a round distance and keeps the bar near 150 px", () => {
+  it("names a round distance in feet and keeps the bar near 150 px", () => {
     const bar = scaleBar(0.5);
-    expect(bar.label).toBe("50 m");
-    expect(bar.px).toBe(100);
+    expect(bar.label).toBe("200 ft");
+    expect(bar.px).toBe(122);
   });
 
-  it("switches to kilometres when metres get long", () => {
-    expect(scaleBar(20).label).toBe("2 km");
-    expect(scaleBar(20).px).toBe(100);
+  it("switches to miles once the bar is a mile or more", () => {
+    expect(scaleBar(20).label).toBe("1 mi");
+    expect(scaleBar(20).px).toBe(80);
+    expect(scaleBar(400).label).toBe("20 mi");
   });
 
   it("stays inside its budget whatever the scale", () => {
@@ -47,7 +48,7 @@ describe("scaleBar", () => {
       const bar = scaleBar(mpp);
       expect(bar.px).toBeGreaterThan(0);
       expect(bar.px).toBeLessThanOrEqual(150);
-      expect(bar.label).toMatch(/^\d+(\.\d+)? (m|km)$/);
+      expect(bar.label).toMatch(/^[\d,]+(\.\d+)? (ft|mi)$/);
     }
   });
 

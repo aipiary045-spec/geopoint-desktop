@@ -9,7 +9,7 @@
 //!
 //! Two deliberate limits, both stated in the document itself:
 //!
-//! * Units are SI (m² and m). The window can display the reader's units; the
+//! * Units are SI (m² and m). The window reads acres and miles; the
 //!   report chooses one and says so rather than duplicating conversion factors.
 //! * There is no map snapshot. Rendering the current view needs the window, and
 //!   a report written from the index must be reproducible without one.
@@ -335,8 +335,8 @@ fn notes(
         ),
         (
             "Units",
-            "Square metres and metres. GeoPoint's window can display the same figures in \
-             hectares, acres, square kilometres, square miles, feet or miles."
+            "Square metres and metres. GeoPoint's window shows the same figures as \
+             acres for land and miles for length."
                 .to_string(),
         ),
         ("Left out", left_out),

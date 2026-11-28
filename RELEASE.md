@@ -121,7 +121,7 @@ by `startup::data_dir_for` as `%APPDATA%` joined with `com.geopoint.desktop`:
   scratch\                decoding workspace; wiped on every start
   logs\startup.log        one line per startup stage (rotates to startup.1.log)
   logs\                   crash reports from the panic hook
-  prefs.json              units, basemap, last selection, window preferences
+  prefs.json              basemap, last selection, window preferences
   instance.lock           single-instance lock, released by the OS
 ```
 
@@ -186,7 +186,7 @@ any settings about them would be lost.
 |---|---|---|
 | `library.db` (and WAL) | Dataset list is empty; `originals\` still holds the data | Re-import the files from `originals\`; content hashes deduplicate them |
 | `originals\` | Index still lists features, but export and validation cannot read the source | Re-import the original KMZ files from wherever they came from; nothing can rebuild them from the index |
-| `prefs.json` | Units, basemap and window preferences reset | None needed; defaults are used |
+| `prefs.json` | Base map and window preferences reset | None needed; defaults are used |
 | `exports\` | Nothing | Exports are copies; the index is unaffected |
 | `logs\` | No crash or startup history | Recreated on next start |
 
@@ -228,8 +228,8 @@ User-facing, current as of 0.1.3:
 4. **Downgrade is not refused** and silently re-stamps the schema (§6).
 5. **No GPS or address search.** Radius and drawn-polygon selection work; the
    search phase's GPS and geocoding pieces are not built.
-6. **The basemap needs the internet** for OpenStreetMap tiles. There is an
-   offline grid mode, and there is no tile cache: panning re-requests tiles.
+6. **The basemap needs the internet** for Esri imagery and road tiles. There is
+   an offline grid mode, and there is no tile cache: panning re-requests tiles.
 7. **Measurements are local approximations.** Area projects each ring onto a
    local plane with WGS84 radii (within 0.1% of GeographicLib for parcel-sized
    rings); length is spherical haversine. Neither is a geodetic survey result,
@@ -274,7 +274,7 @@ Get-FileHash .\GeoPoint_<version>_x64-setup.exe -Algorithm SHA256
 | A5 | Import a small KMZ fixture | Feature count matches; map shows it; explorer lists it | Counts, import time |
 | A6 | Export KMZ, CSV, XLSX, PDF, summary for an area | Files written; counts match the preview | Exported sizes |
 | A7 | **Open each export in its real application** (Excel, Google Earth, a PDF reader) | Opens without repair prompts; content matches the summary | Result per format — this closes Phase 6's open criterion |
-| A8 | Change units and basemap, restart | Preferences persist (`prefs.json`) | Persisted? |
+| A8 | Change basemap, restart | Preferences persist (`prefs.json`) | Persisted? |
 | A9 | Launch a second copy | "GeoPoint is already running" dialog; second window exits | Behaviour |
 | A10 | Idle with the window open | No runaway CPU; memory recorded | Idle RAM MB |
 | A11 | Delete the WebView2 runtime (snapshot first) and re-run the installer with network | Bootstrapper installs the runtime, app launches | Worked offline? (expected no) |
