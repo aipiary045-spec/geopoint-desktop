@@ -601,8 +601,15 @@ export default function App() {
   const [exploreOffset, setExploreOffset] = useState(0);
   const [explorePage, setExplorePage] = useState<ExplorerPage | null>(null);
   const [facets, setFacets] = useState<ExplorerFacets | null>(null);
-  // The map is created after the session loads, so the saved zoom waits here.
-  const restoredZoom = useRef<number | null>(null);
+  // The saved view, waiting for the map: it is created after the session has
+  // been read. Applying it once is what makes the window reopen where it was.
+  const [restoredView, setRestoredView] = useState<{
+    center: [number, number] | null;
+    zoom: number | null;
+  } | null>(null);
+  // The map's own zoom. While this is null the map has not reported one, and a
+  // session must not be written: it would erase the view being restored.
+  const [zoom, setZoom] = useState<number | null>(null);
   // The dataset the map was last fitted to. The dataset list is re-read after
   // every import and delete; only a change of selection should move the map.
   const lastSelected = useRef<number | null>(null);
@@ -906,10 +913,14 @@ export default function App() {
     m.on("load", () => {
       const grid = m.getSource("grid") as maplibregl.GeoJSONSource | undefined;
       grid?.setData(graticule(m.getBounds(), gridStep.current) as never);
+      setZoom(m.getZoom());
       scheduleChrome();
     });
     m.on("move", scheduleChrome);
     m.on("zoom", scheduleChrome);
+    // The end of a zoom, not every frame of one: this is what the session file
+    // needs, and it costs one render per gesture.
+    m.on("zoomend", () => setZoom(m.getZoom()));
     m.on("mousemove", (e) => {
       if (cursorCoords.current) {
         cursorCoords.current.textContent = formatCoordinates({
@@ -1181,7 +1192,9 @@ export default function App() {
       setDetail(null);
       const dataset = datasets.find((d) => d.id === selected);
       const m = map.current;
-      if (dataset?.bounds && m) {
+      // A saved view outranks the dataset's bounds: fitting here is what used to
+      // throw away the zoom the session had just restored.
+      if (dataset?.bounds && m && restoredView === null) {
         const [w, s, e, n] = dataset.bounds;
         m.fitBounds(
           [
@@ -1193,7 +1206,7 @@ export default function App() {
       }
     }
     void loadShapes();
-  }, [selected, datasets, loadShapes]);
+  }, [selected, datasets, loadShapes, restoredView]);
 
   const area: AreaSpec =
     mode === "draw"
@@ -1252,7 +1265,10 @@ export default function App() {
         setSavedAreas(list);
         setSettings(currentSettings);
         if (!s) return;
-        restoredZoom.current = s.zoom;
+        // Restored, not fitted: the map exists later, and applies this once.
+        if (s.zoom !== null || s.center !== null) {
+          setRestoredView({ center: s.center, zoom: s.zoom });
+        }
         if (s.center) setCenter(s.center);
         if (s.radius_m !== null) setRadius(s.radius_m);
         if (s.mode === "circle" || s.mode === "draw") setMode(s.mode);
@@ -1268,20 +1284,28 @@ export default function App() {
     })();
   }, []);
 
-  // The saved zoom has to wait for the map, which is created later.
+  // The saved view lands once, when the map exists: the zoom and the centre
+  // together, because the map is created at its default position.
   useEffect(() => {
-    if (!mapReady || restoredZoom.current === null) return;
-    map.current?.setZoom(restoredZoom.current);
-    restoredZoom.current = null;
-  }, [mapReady]);
+    if (!mapReady || restoredView === null) return;
+    const m = map.current;
+    if (m) {
+      m.jumpTo({
+        center: restoredView.center ?? (m.getCenter().toArray() as [number, number]),
+        zoom: restoredView.zoom ?? m.getZoom(),
+      });
+      setZoom(m.getZoom());
+    }
+    setRestoredView(null);
+  }, [mapReady, restoredView]);
 
   // Write the session as the user moves, debounced so a drag is one write.
   useEffect(() => {
-    if (!isDesktop || !mapReady) return;
+    if (!isDesktop || !mapReady || zoom === null) return;
     const session: Session = {
       dataset_id: selected,
       center,
-      zoom: map.current?.getZoom() ?? null,
+      zoom,
       radius_m: radius,
       mode,
       ring,
@@ -1298,7 +1322,7 @@ export default function App() {
       );
     }, 700);
     return () => window.clearTimeout(timer);
-  }, [selected, center, radius, mode, ring, clip, basemap, mapReady]);
+  }, [selected, center, radius, mode, ring, clip, basemap, mapReady, zoom]);
 
   const onSaveArea = async () => {
     if (selected === null || !areaReady) return;

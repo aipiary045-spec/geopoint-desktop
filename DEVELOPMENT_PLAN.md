@@ -2913,3 +2913,28 @@ the export/preview selection checked for silent truncation (`selection.rs` passe
 4. **No Rust was compiled or run**: no `cargo` in this sandbox. The `search.rs` reading above is a
    reading, not a test; the delete and export paths remain unexercised on Windows.
 
+
+### 2026-11-28 (session) — reopening where you were
+
+Reported as "the map forgets where I was when it reopens". Two causes, both in `src/App.tsx`:
+
+* **The zoom was saved almost never.** The session effect wrote `map.getZoom()` but did not depend on
+  it, so the stored zoom was whatever it had been when the last *other* field changed — drag the radius
+  and it recorded the zoom, then zoom twice and close and nothing was written. The map now reports its
+  zoom on `load` and on `zoomend` into a `zoom` state, which is what the session carries.
+* **The restored zoom was thrown away.** `session_get` restored `zoom`, then the selection effect ran
+  `fitBounds` on the restored dataset, replacing it. The saved view is now applied once, after the map
+  exists, as one `jumpTo` of centre *and* zoom, and the dataset fit is skipped while that view is
+  pending (`restoredView === null` is part of the condition).
+
+Also guarded: a session is not written until the map has reported a zoom (`zoom === null` returns early),
+so the empty state at start-up cannot overwrite the stored view before it is restored.
+
+**Verified:** `tsc --noEmit` and `npm run build` clean, `npm test` 88 passed. In the Chromium preview the
+zoom path is live — the scale bar moves 2 mi → 2,640 ft as the map zooms in, the feature count stays 10,
+and switching to Offline and back to Satellite keeps the zoom (2,640 ft) with no console errors.
+
+**Not verified:** the restore itself, and the session write. The browser demo has no session backend
+(`session_get` returns null and `session_put` returns early unless `isDesktop`), so the round trip needs
+a Windows run: zoom in on an area, close, reopen — the same view should come back — then select another
+dataset, which should still fit to its bounds.
