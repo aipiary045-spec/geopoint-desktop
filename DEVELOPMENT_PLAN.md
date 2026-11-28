@@ -3311,6 +3311,9 @@ feature out. A KMZ exported from Earth carries a split property boundary as one
 `cargo test --workspace` all pass, the new test included. On the front end `npx tsc --noEmit`,
 `npm run build` and `npm test` pass (95 tests, 4 files).
 
+**CI agreed.** The push ran Actions run 46178411801: formatting, the front-end build and tests,
+clippy, `cargo test --workspace` and the Windows shell job all passed.
+
 **Not verified.** No browser pass: the demo file has no multi-part feature, so the preview would
 show the same three options as before, and the thing that had to be checked — the SQL that finds
 these features — is what the new Rust test exercises. No Windows/WebView2. A library imported
