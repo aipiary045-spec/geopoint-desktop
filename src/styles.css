@@ -116,6 +116,29 @@ body {
 .tab:hover { color: var(--ink-dim); }
 .tab.on { color: var(--ink); border-bottom-color: var(--ink); }
 
+/* Which KMZ both tabs are working inside: the one fact that decides everything
+   else in the panel, so it is not a setting and not a row of the file list. */
+.context {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 16px 9px;
+  background: var(--field);
+  border-bottom: 1px solid var(--rule);
+}
+.context-what {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.context-what > span:first-child { font-size: 11.5px; color: var(--ink-muted); }
+.context strong { font-size: 13px; font-weight: 600; line-height: 1.35; }
+.context strong.context-none { color: var(--ink-dim); font-weight: 500; }
+.context-meta { font-size: 12px; color: var(--ink-muted); }
+/* Level with the name, not the "working in" label above it. */
+.context .link { flex: 0 0 auto; margin-top: 14px; font-size: 12.5px; }
+
 .pane {
   flex: 1;
   min-height: 0;
@@ -329,6 +352,9 @@ dd { margin: 0; font-family: var(--mono); font-size: 13px; }
 
 /* A typed coordinate pair: wide enough for a full DMS string, plus Go. */
 .coord-row { display: grid; grid-template-columns: minmax(0, 1fr) 60px; gap: 6px; }
+/* Search, the button that answers it, and a way back to an empty box: the third
+   column only exists while there is something to clear. */
+.search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
 .coord-row input[type="text"] { font-family: var(--mono); font-size: 13px; }
 .coord-row input[aria-invalid="true"] { border-color: var(--danger); }
 .coord-error { margin: 0; color: var(--danger); font-size: 12.5px; line-height: 1.45; }
@@ -519,6 +545,10 @@ input[type="text"].area-name { font-size: 13px; }
 }
 .map-seg:hover:not(.on) { color: var(--ink); background: rgba(22, 27, 26, 0.06); }
 .map-seg.on { background: var(--ink); color: var(--paper); }
+/* Without a KMZ there is no list to open: the chip stays in place so the cluster
+   does not jump about, but it says why it is unavailable. */
+.map-seg:disabled { opacity: 0.45; cursor: not-allowed; }
+.map-seg:disabled:hover { background: transparent; color: var(--ink-dim); }
 .map-seg-set { display: flex; gap: 2px; }
 /* A hairline inside the chip: base maps on one side, zoom on the other. */
 .chip-rule { width: 1px; align-self: stretch; margin: 3px 3px; background: var(--rule-strong); }
@@ -911,10 +941,20 @@ input[type="text"].area-name { font-size: 13px; }
    is a fixed height, and a percentage cap collided with it as soon as the
    window got taller. */
 @media (max-width: 1020px) {
-  .basemap-switch { bottom: 40px; }
-  .explorer { bottom: 90px; }
-  .map.with-explorer .explorer { max-height: calc(100% - 94px); }
-  .map.with-inspector .inspector { max-height: calc(100% - 95px); }
+  /* 40 px cleared a one-line attribution; at this width the attribution wraps
+     to two (44 px), and the switch was sitting on top of its first line. */
+  .basemap-switch { bottom: 66px; }
+  .explorer { bottom: 116px; }
+  .map.with-explorer .explorer { max-height: calc(100% - 120px); }
+  .map.with-inspector .inspector { max-height: calc(100% - 121px); }
+}
+
+/* A window 512 px tall (1366 × 768 at 150 %) gives the pane 334 px. The file
+   name is what matters there; its counts are the least useful line in it. */
+@media (max-height: 620px) {
+  .context { padding: 6px 16px 7px; }
+  .context-meta { display: none; }
+  .context .link { margin-top: 13px; }
 }
 
 /* A short window cannot give the table both a head and rows: the inspector's

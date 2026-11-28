@@ -3010,3 +3010,43 @@ in the open KMZ needs no connection: clear this box and search for a pad, pipeli
   through. Names in the open KMZ still work without one: …"*
 
 `tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
+
+### 2026-11-28 (panel) — navigation: where am I, and where does this button land
+
+The window did three jobs in one 332 px column, and two of them were easy to lose track of.
+Reviewed both tabs at 1366 × 768 (and at 910 × 512, the same window at 150 % scaling) and
+changed the structure rather than the paint:
+
+* **The open KMZ is now stated on both tabs.** A strip under the tab bar reads `Working in /
+  Sample dataset (fictional) / 22 features · 5 folders`, with `Change` jumping to the file
+  list. It was only visible on the second tab, although it decides the search, the count, the
+  export and the preview. The strip is not a setting and not a row of the list, so it is
+  neither.
+* **The tab called Library is now Files**, and the pane holds its own three things: KMZ files,
+  Saved areas, and one disclosure named for what is inside it (`Settings, messages, first-run
+  check` — it used to say "Setup — storage, first-run check" while containing a message log).
+  An empty library says to use `Import KMZ…` at the top instead of showing nothing.
+* **The feature table moved onto the map.** It was an `Open` link on the Files tab that drew a
+  panel over the map, two levels away from what it opens. It is now a `Feature list` chip in
+  the map's own control cluster, beside the base maps and zoom, with a pressed state and a
+  tooltip that still says browsing never writes anything.
+* **The Area tab is split into two named groups** — `Find a place` and `Shape the area` — with
+  the printed rule between them, so searching and sizing are separate blocks instead of one
+  long column. The second group carries the current count (`10 features`).
+* **The search has a Clear**, which appears only when there is text or a result, and a line
+  under it that says what it searches: "Looks in this KMZ first, then in addresses."
+* Changing tabs returns the pane to the top instead of to wherever the last visit left it.
+
+Two layout defects found while checking the result at 910 × 512 and fixed with it: the map
+control cluster sat on the first line of a two-line attribution (`bottom: 40px` was measured
+against a one-line one; now 66 px, with the explorer and inspector offsets raised to match),
+and the new strip would have cost 70 px of a 334 px pane, so below 620 px of window height it
+drops its counts line and tightens to 49 px.
+
+**Verified** in the preview at 1366 × 768, 910 × 512 and 720 × 900: the strip reads the open
+dataset and `Change` lands on Files; `Find` on "Low" returns 3 KMZ hits, `Clear` empties the
+box and the list; the `Feature list` chip opens the 22-row table, Escape closes it and the chip
+unpresses; Files reads KMZ files → Saved areas → one disclosure; no page errors, no horizontal
+overflow at any of the three sizes.
+
+`tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.

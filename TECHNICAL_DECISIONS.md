@@ -1287,3 +1287,25 @@ place. There is no compile-time guard against that; the rule is written here so 
 
 **Not verified.** The native dialog on Windows: this repository has no Windows machine, and the browser
 demo does not render the control at all.
+
+## ADR-034 — Navigate by the two halves of the job, not by storage
+
+**Status:** accepted, 2026-11-28.
+
+The panel had drifted into a single column of nine blocks, cut into two tabs named for
+storage rather than for work: `Area` and `Library`. The open KMZ — the fact that decides
+every control on both tabs — was printed only on the second one, and the feature table was
+opened from that tab while it drew itself over the map. A reader had to hold the file in
+their head while using the first tab, and look in one place for something that appeared in
+another.
+
+**Decision.** The panel is the job, in reading order. A strip under the tabs names the open
+KMZ and offers `Change`; `Area` is `Find a place` then `Shape the area`; `Files` is KMZ files,
+Saved areas and one disclosure; the feature table is opened from the map, where it appears.
+A control lives next to what it changes: the export stays in the collar beside the count, the
+table's switch sits in the map's own cluster, and nothing is a link to a panel somewhere else.
+
+**Consequences.** Two tabs and one strip, so the model is "which file, then where and how big".
+The table is one chip less discoverable than a labelled link on a list page — accepted, because
+it is now one click from the map it describes and the chip carries a tooltip; the alternative
+was two ways in, which the panel already rejected once for search.

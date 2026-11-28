@@ -530,7 +530,12 @@ export default function App() {
   // Two panes. The panel was nine sections in one 340 px column: a scroll
   // strip where the job (shape an area, write it) sat between datasets and a
   // setup disclosure, and a sticky reading bar covered its own instructions.
-  const [tab, setTab] = useState<"area" | "library">("area");
+  const [tab, setTab] = useState<"area" | "files">("area");
+  // A pane keeps its own scroll position; a reader changing tabs expects the top
+  // of the one they arrive at, not wherever the last visit was left.
+  useEffect(() => {
+    document.getElementById(`pane-${tab}`)?.scrollTo({ top: 0 });
+  }, [tab]);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [center, setCenter] = useState<[number, number]>([-1.5, 53.4]);
@@ -1963,15 +1968,43 @@ export default function App() {
           </button>
           <button
             role="tab"
-            id="tab-library"
-            aria-selected={tab === "library"}
-            aria-controls="pane-library"
-            className={tab === "library" ? "tab on" : "tab"}
-            onClick={() => setTab("library")}
+            id="tab-files"
+            aria-selected={tab === "files"}
+            aria-controls="pane-files"
+            className={tab === "files" ? "tab on" : "tab"}
+            onClick={() => setTab("files")}
           >
-            Library
+            Files
           </button>
         </nav>
+
+        {/* Which KMZ the area is being cut from. It decides everything on both
+            tabs and used to be readable only on the second one, so it sits
+            under the tabs, belonging to neither. */}
+        <div className="context">
+          <div className="context-what">
+            <span>{current ? "Working in" : "Nothing open"}</span>
+            <strong className={current ? "break" : "context-none"}>
+              {current ? current.name : isDesktop ? "no KMZ yet" : "the demo dataset"}
+            </strong>
+            <span className="context-meta">
+              {current
+                ? `${current.features.toLocaleString()} features · ${current.folders} folders`
+                : isDesktop
+                  ? "Import one to begin"
+                  : "Fictional, for trying the panel out"}
+            </span>
+          </div>
+          {tab === "area" && (
+            <button
+              className="link"
+              onClick={() => setTab("files")}
+              title="Open the KMZ files tab"
+            >
+              {current ? "Change" : "Open"}
+            </button>
+          )}
+        </div>
 
         <div
           className="pane"
@@ -1981,14 +2014,13 @@ export default function App() {
           hidden={tab !== "area"}
         >
         <section>
-          <h2>Area</h2>
+          <h2>Find a place</h2>
           {/* One search, above the mode switch: it behaves the same whether a
               radius is being placed or an outline drawn, so it belongs to
-              neither branch. It is the only search in the window — the Library
-              tab had a second copy of it, which is one too many. */}
+              neither branch. It is the only search in the window. */}
           <label>
-            Find a place
-            <div className="coord-row">
+            Search
+            <div className="search-row">
               <input
                 type="search"
                 placeholder="Pipeline, pad or address"
@@ -2018,8 +2050,25 @@ export default function App() {
               >
                 {addrBusy ? "…" : "Find"}
               </button>
+              {(addrText.trim() !== "" ||
+                featureHits.length > 0 ||
+                addrResults.length > 0 ||
+                addrEmpty !== null ||
+                addrNotice !== null) && (
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    setAddrText("");
+                    clearSearch();
+                  }}
+                  title="Empty the search box and its results"
+                >
+                  Clear
+                </button>
+              )}
             </div>
           </label>
+          <p className="hint">Looks in this KMZ first, then in addresses.</p>
           {addrError !== null && (
             <p className="coord-error" role="alert">
               {addrError}
@@ -2067,6 +2116,18 @@ export default function App() {
             </div>
           )}
           {addrAttribution !== null && <p className="attribution">{addrAttribution}</p>}
+        </section>
+
+        <section>
+          {/* The second half of the job, behind its own rule: a reader scanning
+              the panel should not have to work out where searching stops and
+              sizing starts. */}
+          <div className="section-head">
+            <h2>Shape the area</h2>
+            {preview && (
+              <span className="hint">{preview.features.toLocaleString()} features</span>
+            )}
+          </div>
           <div className="segmented">
             <button
               className={mode === "circle" ? "seg on" : "seg"}
@@ -2329,14 +2390,23 @@ export default function App() {
 
         <div
           className="pane"
-          id="pane-library"
+          id="pane-files"
           role="tabpanel"
-          aria-labelledby="tab-library"
-          hidden={tab !== "library"}
+          aria-labelledby="tab-files"
+          hidden={tab !== "files"}
         >
+        {datasets.length === 0 && (
+          <section>
+            <h2>KMZ files</h2>
+            <p className="hint">
+              Nothing open yet. Use Import KMZ… at the top of this window to open the file
+              you were sent.
+            </p>
+          </section>
+        )}
         {datasets.length > 0 && (
           <section>
-            <h2>Datasets</h2>
+            <h2>KMZ files</h2>
             {storage && (
               <p className="hint">
                 Index {formatBytes(storage.index_bytes)} · stored originals{" "}
@@ -2422,28 +2492,12 @@ export default function App() {
           )}
         </section>
 
-        <section>
-          <div className="section-head">
-            <h2>Data explorer</h2>
-            <button
-              className="link"
-              onClick={() => setExploreOpen((v) => !v)}
-              disabled={selected === null}
-            >
-              {exploreOpen ? "Hide" : "Open"}
-            </button>
-          </div>
-          <p className="hint">
-            Filter, sort and page through every feature in this dataset. Click a row to open
-            it on the map. Browsing never writes anything.
-          </p>
-        </section>
-
         {/* Configuration, not the job: one disclosure keeps the panel short
             enough that the area controls and the export readout fit a
-            1366×768 window without scrolling past them. */}
+            1366×768 window without scrolling past them. It is named for what
+            is actually inside it rather than for one of the three. */}
         <details className="setup">
-          <summary>Setup — storage, first-run check</summary>
+          <summary>Settings, messages, first-run check</summary>
 
         <section>
           <div className="section-head">
@@ -2623,7 +2677,7 @@ export default function App() {
         >
         <div className="map-canvas" ref={container} />
         {exploreOpen && selected !== null && (
-          <section className="explorer" aria-label="Data explorer">
+          <section className="explorer" aria-label="Feature list">
             <header className="explorer-head">
               <input
                 type="search"
@@ -2907,6 +2961,19 @@ export default function App() {
             explorer (bottom, which sits above it) and the corner you place a
             first point in. */}
         <div className="basemap-switch" role="group" aria-label="Map controls">
+          {/* The table of every feature is about the map, so its switch rides on
+              the map. It used to be an "Open" link on the Files tab, two steps
+              away from the panel it draws. */}
+          <button
+            className={exploreOpen && selected !== null ? "map-seg on" : "map-seg"}
+            aria-pressed={exploreOpen && selected !== null}
+            disabled={selected === null}
+            title="Every feature in this KMZ, in a table over the map. Browsing never writes anything."
+            onClick={() => setExploreOpen((open) => !open)}
+          >
+            Feature list
+          </button>
+          <span className="chip-rule" aria-hidden="true" />
           <div className="map-seg-set" role="group" aria-label="Base map">
             {BASEMAP_OPTIONS.map((option) => (
               <button
