@@ -2990,3 +2990,23 @@ Also `tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
 
 **Not verified:** a real dropped connection on Windows — the stub exercises the message path, not the
 transport — and the KMZ-only search offline against the real file.
+
+### 2026-11-28 (search) — "without one" needs a connection to refer to
+
+Follow-up on the notice above. The shared tail made the rate-limited wording say *"Names in the open KMZ
+still work without one"* — and the sentence it was appended to ("did not answer this time") never
+mentions a connection, so the reader is left to guess what "one" is.
+
+`addressNotice()` now builds the two failures separately. The offline wording is unchanged in both of its
+forms; the busy wording, when there is nothing to show from the KMZ, says it outright: *"Searching names
+in the open KMZ needs no connection: clear this box and search for a pad, pipeline or site."*
+
+**Verified** with the stubbed backend in the preview:
+* 429 with one KMZ hit → *"The address service did not answer this time — try again in a moment. The
+  names found in this KMZ, above, are unaffected."*
+* 429 with no hits → *"…Searching names in the open KMZ needs no connection: clear this box and search
+  for a pad, pipeline or site."*
+* DNS failure with no hits → unchanged: *"Addresses need a connection, and that lookup did not go
+  through. Names in the open KMZ still work without one: …"*
+
+`tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.

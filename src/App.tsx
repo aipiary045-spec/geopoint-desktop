@@ -454,15 +454,19 @@ function useNumberField(
  * search can still succeed.
  */
 function addressNotice(raw: string, kmzHits: number): string {
-  // The provider's reasons are worth telling apart: busy is not offline.
+  // The provider's reasons are worth telling apart: busy is not offline. And a
+  // sentence may only say "without one" if it has mentioned a connection — the
+  // busy wording never does, so that branch states the offline half in full.
   const busy = /\b429\b|rate.?limit|too many|busy/i.test(raw);
-  const fallback =
-    kmzHits > 0
-      ? " The names found in this KMZ, above, are unaffected."
-      : " Names in the open KMZ still work without one: clear this box and search for a pad, pipeline or site.";
+  const unaffected = " The names found in this KMZ, above, are unaffected.";
+  if (kmzHits > 0) {
+    return busy
+      ? `The address service did not answer this time — try again in a moment.${unaffected}`
+      : `Addresses need a connection, and that lookup did not go through.${unaffected}`;
+  }
   return busy
-    ? `The address service did not answer this time — try again in a moment.${fallback}`
-    : `Addresses need a connection, and that lookup did not go through.${fallback}`;
+    ? "The address service did not answer this time — try again in a moment. Searching names in the open KMZ needs no connection: clear this box and search for a pad, pipeline or site."
+    : "Addresses need a connection, and that lookup did not go through. Names in the open KMZ still work without one: clear this box and search for a pad, pipeline or site.";
 }
 
 /** The corner handle under a point, in a box wide enough for a trackpad. */
