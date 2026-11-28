@@ -2199,12 +2199,15 @@ export default function App() {
               <span className="hint">{preview.features.toLocaleString()} features</span>
             )}
           </div>
-          <div className="segmented">
+          {/* Two shapes, named as shapes. The first used to be called
+              `Radius`, which is the size of it — and `Radius` then appeared
+              again as the label of the size control right underneath. */}
+          <div className="segmented" role="group" aria-label="How to shape the area">
             <button
               className={mode === "circle" ? "seg on" : "seg"}
               onClick={() => setMode("circle")}
             >
-              Radius
+              Circle
             </button>
             <button
               className={mode === "draw" ? "seg on" : "seg"}
@@ -2403,36 +2406,42 @@ export default function App() {
                 Open in Google Earth
               </button>
             </div>
-            <div className="row2">
-              <button
-                className="ghost"
-                onClick={() => void onCsv()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save CSV…
-              </button>
-              <button
-                className="ghost"
-                onClick={() => void onXlsx()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save workbook…
-              </button>
-              <button
-                className="ghost"
-                onClick={() => void onPdf()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save PDF report…
-              </button>
-              <button
-                className="ghost"
-                onClick={() => void onSummary()}
-                disabled={busy !== null || !areaReady}
-              >
-                Save summary…
-              </button>
-            </div>
+            {/* The KMZ is the job; these are copies of it in other shapes.
+                Four Save buttons made a finished export read as a menu, so
+                they wait behind one line that says what they are for. */}
+            <details className="more-saves">
+              <summary>Save a table or report as well…</summary>
+              <div className="saves">
+                <button
+                  className="ghost"
+                  onClick={() => void onCsv()}
+                  disabled={busy !== null || !areaReady}
+                >
+                  Spreadsheet (CSV)
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => void onXlsx()}
+                  disabled={busy !== null || !areaReady}
+                >
+                  Excel workbook
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => void onPdf()}
+                  disabled={busy !== null || !areaReady}
+                >
+                  PDF report
+                </button>
+                <button
+                  className="ghost"
+                  onClick={() => void onSummary()}
+                  disabled={busy !== null || !areaReady}
+                >
+                  One-page summary
+                </button>
+              </div>
+            </details>
           </section>
         )}
         {result && !result.validation_ok && (

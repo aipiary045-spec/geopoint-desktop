@@ -293,6 +293,18 @@ input::placeholder { color: #8b958d; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+
+/* The export's other formats wait behind one line, so a finished export reads
+   as a file and two buttons rather than a menu of five. */
+.more-saves { display: flex; flex-direction: column; gap: 7px; }
+.more-saves > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  padding: 2px 0;
+}
+.more-saves[open] > summary { margin-bottom: 1px; }
+.saves { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .radius { display: grid; grid-template-columns: 1fr 92px 12px; gap: 8px; align-items: center; }
 /* The box beside the slider is in the same unit as the label above; the suffix
    says which, rather than leaving the number to be guessed at. */

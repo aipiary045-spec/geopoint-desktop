@@ -3143,3 +3143,38 @@ sentence. The demo state is unchanged apart from the new words in the figures li
 the scroll-into-view after a real export are unexercised. The centre-on-open rule is exercised
 only through the demo dataset, whose bounds already contain the default centre, so the branch
 that moves the circle has not been seen run against a real file from elsewhere.
+
+### 2026-11-28 (first run, continued) — the circle lands in the file, and four Save buttons become one
+
+**The centre-on-open rule, exercised.** The rule from the entry above could not be seen working
+against the demo, whose bounds already contain the default centre. A stubbed desktop backend was
+given one dataset with west-Texas bounds (`[-102.6, 31.4, -101.8, 32.0]`, Permian pads), nothing
+else in the library and no session. On load the map fitted those bounds, the centre moved from
+`-1.5, 53.4` to `31.70000, -102.20000` — the middle of the file — and the one-mile circle was drawn
+in the middle of the view over Odessa, above the `10 mi` scale bar rather than off the edge of it.
+**Kept.** The rule only moves a centre that is outside the new file's bounds, so a centre the
+person placed by hand inside the file survives a re-read of the library, and a restored session
+view still wins outright.
+
+**`Radius` said twice.** The shape switch offered `Radius | Draw area` — a size next to an action —
+and the size control directly beneath it was also labelled `Radius`. The switch is now
+`Circle | Draw area`, two shapes named alike, over a control that keeps its own name; the group
+carries `aria-label="How to shape the area"`.
+
+**Four Save buttons.** `Last export` ended in `Save CSV… / Save workbook… / Save PDF report… /
+Save summary…` — five files in a row at the moment the person had just written the one they
+wanted, four of them named after formats rather than after what they produce. They now sit behind
+one line, `Save a table or report as well…`, in a 2 × 2 grid of `Spreadsheet (CSV)`,
+`Excel workbook`, `PDF report`, `One-page summary`. The KMZ stays the export; these are copies of
+it, and they arrive only when asked for.
+
+**Verified** against the stub, at 1366 × 768: `Export KMZ…` wrote through a stubbed save dialog and
+`export_area`, the panel scrolled itself 150 px so `Last export` sat fully in view (top 538, pane
+152–742), the readout read `10 features · 3 linked files · checked by re-opening it`, the toast read
+`Saved 10 features to …`, and the disclosure was closed on arrival with four buttons inside it,
+opening to a 2 × 2 grid (166 × 39 each). The demo still reads `Circle | Draw area` and keeps its
+figures. `tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
+
+**Not verified.** The path in the stub was doubled-backslash test data, not what Rust returns. No
+Windows: the native save dialog, the real export and the real scroll position are still unexercised
+against a packaged build.

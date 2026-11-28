@@ -1374,3 +1374,43 @@ this file and cut an area in it", and a saved area or session view still wins.
 
 **Not verified.** Windows/WebView2 is not available here: the real empty library, the native import
 dialog and the post-export scroll were seen only in the browser preview against a stubbed backend.
+The centre-on-open branch was exercised on 2026-11-28 with a stubbed dataset in west Texas: opening
+it moved the centre to 31.70000, -102.20000 and the circle landed in the middle of the fitted view.
+
+## ADR-037 — One save control per result; formats live behind it
+
+**Status:** accepted, 2026-11-28.
+
+The finished export showed five files to choose from in a row: the KMZ (already written) followed by
+`Save CSV…`, `Save workbook…`, `Save PDF report…` and `Save summary…`. At the one moment the job is
+done, the panel asked a second question in a vocabulary — CSV, workbook, PDF — that the person
+cutting a lease has no reason to hold. The extras are real and sometimes wanted; they were just
+sitting in the primary path.
+
+**Decision.** A result section shows the file it produced and the two things to do with it
+(`Show in folder`, `Open in Google Earth`). Any other renderings of the same result sit behind one
+disclosure whose summary says what they are for — `Save a table or report as well…` — and are named
+by their output rather than their extension: `Spreadsheet (CSV)`, `Excel workbook`, `PDF report`,
+`One-page summary`. Closed on arrival; nothing is pre-selected.
+
+**Consequences.** The four formats are one click further away for the person who wants them, and
+invisible to the person who does not. The same rule applies to any future secondary output (a
+shapefile, a printable map sheet): it joins the disclosure rather than the result's own buttons.
+The export itself is unchanged — the KMZ is still the job the collar performs.
+
+## ADR-038 — Two shapes, one size
+
+**Status:** accepted, 2026-11-28.
+
+The area switch read `Radius | Draw area`: a measurement beside an action, so the pair did not say
+"pick a kind of area". Worse, the size control underneath is also called `Radius`, which made the
+panel say the word twice in two roles — the mode, and the number that belongs to one of the modes.
+
+**Decision.** A mode switch names kinds of the same thing. The two are `Circle` and `Draw area`;
+the control that sets the circle's size keeps the name `Radius`, where it can only mean one thing.
+
+**Consequences.** Saved areas still print `1.00 mi radius` (a fact about the shape). The internal
+mode id stays `circle`, and the presets' label stays `Radius presets`. Any third shape joins the
+same switch as a noun.
+
+**Not verified.** Windows/WebView2 is not available here; the labels were checked in the preview.
