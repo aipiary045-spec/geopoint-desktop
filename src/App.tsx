@@ -2356,16 +2356,19 @@ export default function App() {
 
           {/* An option of the export, not of the drawing, but this is the only
               place the area is described, so it sits at the end of it. */}
+          {/* Both outcomes are on screen before the box is touched. It used to
+              explain itself only once ticked, which is the one moment a reader
+              has already had to guess. */}
           <label className="check">
             <input type="checkbox" checked={clip} onChange={(e) => setClip(e.target.checked)} />
-            Trim features at the edge
+            Leave out what crosses the edge
           </label>
-          {clip && (
-            <p className="hint">
-              Anything crossing the edge is cut off at the line.
-              {mode === "draw" ? " A drawn outline must bulge outward all the way round." : ""}
-            </p>
-          )}
+          <p className="hint">
+            {clip
+              ? "Checked, anything crossing the edge is cut off at the line."
+              : "Unchecked, anything crossing the edge is kept whole, so the KMZ holds more than the area."}
+            {clip && mode === "draw" ? " A drawn outline has to bulge outward all the way round." : ""}
+          </p>
         </section>
         )}
 

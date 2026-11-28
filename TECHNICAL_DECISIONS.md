@@ -1414,3 +1414,23 @@ mode id stays `circle`, and the presets' label stays `Radius presets`. Any third
 same switch as a noun.
 
 **Not verified.** Windows/WebView2 is not available here; the labels were checked in the preview.
+
+## ADR-039 — A toggle states both outcomes before it is touched
+
+**Status:** accepted, 2026-11-28.
+
+`Trim features at the edge` explained itself only when ticked — so the one moment the explanation
+was needed (deciding whether to tick it) was the one moment it was absent. Unticked it was four words
+of the index's vocabulary on a control with no consequence described.
+
+**Decision.** A switch that changes what gets written says, in one line and in both states, what the
+output will contain: what happens when it is off, and what happens when it is on. The label names
+the action in the reader's words (`Leave out what crosses the edge`), and the explanatory line
+avoids the index's terminology (`trim`, `clip`, `convex`, `feature`) in favour of what the person
+will see in the file. A caveat that only applies in one state (`a drawn outline has to bulge outward
+all the way round`) appears in that state, next to the switch it belongs to.
+
+**Consequences.** The area section is one line taller, and the line changes as the box is toggled —
+accepted, because a reader who toggles it is owed the sentence either way. Any future option that
+changes the output (`keep the folder structure`, `include styles`) follows the same shape: label,
+both outcomes, state-specific caveat.

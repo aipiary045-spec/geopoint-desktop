@@ -3178,3 +3178,26 @@ figures. `tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
 **Not verified.** The path in the stub was doubled-backslash test data, not what Rust returns. No
 Windows: the native save dialog, the real export and the real scroll position are still unexercised
 against a packaged build.
+
+### 2026-11-28 (area option) — the checkbox says both answers before it is touched
+
+`Trim features at the edge` was an unchecked box with no sentence under it: the explanation
+(`Features crossing the edge are trimmed. A drawn area must be convex.`) appeared only once the box
+was ticked, which is after the reader has already had to guess. Two words in it were also the
+index's rather than the reader's — *trim*, *convex* — and *features* had already cost the legend a
+rewrite.
+
+* The box is now `Leave out what crosses the edge`, which says what ticking it does.
+* One line sits under it in **both** states: `Unchecked, anything crossing the edge is kept whole,
+  so the KMZ holds more than the area.` / `Checked, anything crossing the edge is cut off at the
+  line.` Neither uses the word *trim*, *clip*, *convex* or *feature*.
+* The draw-only caveat survives, rewritten in the same voice, still only where it can matter:
+  `A drawn outline has to bulge outward all the way round.`
+
+**Verified** in the preview at 1366 × 768 in all three states — unchecked, checked, and checked in
+Draw mode (where the caveat appears) — read from the rendered panel, with the magenta tick matching
+the radius slider's accent. The unchecked line wraps to two lines at the panel's 300 px; the section
+grows by one line, which the 768 px window absorbs without a scrollbar in the demo. `tsc --noEmit`
+clean, `npm run build` clean, `npm test` 88 passed.
+
+**Not verified.** No Windows/WebView2 window; the wording was read in the preview only.
