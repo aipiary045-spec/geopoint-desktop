@@ -487,6 +487,26 @@ export default function App() {
   const [addrAttribution, setAddrAttribution] = useState<string | null>(null);
   const [addrError, setAddrError] = useState<string | null>(null);
   const [addrBusy, setAddrBusy] = useState(false);
+  // The text the in-flight search belongs to. A late answer for an older
+  // question must not land in a list that has since been cleared.
+  const searchText = useRef("");
+
+  /**
+   * Drop every search result from the panel.
+   *
+   * A result belongs to one text in one dataset, so it is cleared when either
+   * changes underneath it: the box emptied, another KMZ chosen, or the chosen
+   * one deleted. Bumping `searchText` as well means an answer still in flight
+   * is discarded instead of reappearing a second later.
+   */
+  const clearSearch = useCallback(() => {
+    searchText.current = "";
+    setFeatureHits([]);
+    setAddrResults([]);
+    setAddrAttribution(null);
+    setAddrEmpty(null);
+    setAddrError(null);
+  }, []);
   const [storage, setStorage] = useState<Storage | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [viewInfo, setViewInfo] = useState<{
@@ -1424,12 +1444,15 @@ export default function App() {
   };
 
   // A new dataset has different folders and types, so the filters that named
-  // the old ones cannot stay applied.
+  // the old ones cannot stay applied. Search results are bound to the dataset
+  // they were found in — including one that has just been deleted — so they go
+  // at the same moment.
   useEffect(() => {
     setExploreOffset(0);
     setExploreType("");
     setExploreFolder("");
-  }, [selected]);
+    clearSearch();
+  }, [selected, clearSearch]);
 
   // The explorer reads one page at a time from the index, so browsing a 100k
   // dataset costs the same as a small one. Typing waits, as name search does.
@@ -1531,6 +1554,7 @@ export default function App() {
   const findPlace = async () => {
     const text = addrText.trim();
     if (text === "" || addrBusy) return;
+    searchText.current = text;
     setAddrBusy(true);
     setAddrError(null);
     setAddrEmpty(null);
@@ -1542,10 +1566,15 @@ export default function App() {
       if (selected !== null) {
         try {
           inKmz = await searchFeatures(selected, text, 8);
-          setFeatureHits(inKmz);
         } catch (e) {
-          setAddrError(e instanceof Error ? e.message : String(e));
+          if (searchText.current === text) {
+            setAddrError(e instanceof Error ? e.message : String(e));
+          }
         }
+        // The box was emptied, retyped or the dataset changed while the index
+        // was being read: this answer is no longer wanted.
+        if (searchText.current !== text) return;
+        setFeatureHits(inKmz);
       }
       // The browser demo has no address service behind it.
       if (!isDesktop) {
@@ -1553,11 +1582,14 @@ export default function App() {
         return;
       }
       const found = await searchAddress(text, 5);
+      if (searchText.current !== text) return;
       setAddrResults(found.results);
       setAddrAttribution(found.attribution);
       setAddrEmpty(inKmz.length === 0 && found.results.length === 0 ? text : null);
     } catch (e) {
-      setAddrError(e instanceof Error ? e.message : String(e));
+      if (searchText.current === text) {
+        setAddrError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setAddrBusy(false);
     }
@@ -1803,8 +1835,12 @@ export default function App() {
                 placeholder="Pipeline, pad or address"
                 value={addrText}
                 onChange={(e) => {
-                  setAddrText(e.target.value);
-                  setAddrEmpty(null);
+                  const text = e.target.value;
+                  setAddrText(text);
+                  // An emptied box has no result to show: the list is about the
+                  // text that produced it.
+                  if (text.trim() === "") clearSearch();
+                  else setAddrEmpty(null);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") void findPlace();

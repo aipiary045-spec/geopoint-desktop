@@ -2838,3 +2838,27 @@ clicking High Tor opens the inspector while the mode stays on Draw area with the
 
 **Not verified:** the same on Windows, and against the real KMZ — as above, nothing here has seen that
 file.
+
+### 2026-11-28 (search) — results that outlived their question
+
+A search result belongs to one text in one dataset. The panel kept showing it after the text was gone:
+emptying the box left the old hits in place, and deleting the selected dataset left results that
+described features which no longer existed (or belonged to the KMZ that had just taken its place).
+
+**Changed (`src/App.tsx`):**
+
+* New `clearSearch()`: empties the feature hits, the address hits, the attribution, the no-match message
+  and any error, and bumps `searchText` so a request still in flight cannot put them back. `findPlace`
+  now checks `searchText` after each await and drops an answer whose text is no longer in the box.
+* Called when the box is emptied (whitespace counts), and from the existing effect on `selected`, which
+  is what fires when the selected dataset is deleted or another one is chosen.
+* Typing over a result list keeps the list on screen until the box is empty; only the "nothing matches"
+  message is withdrawn on the first keystroke, since it describes the old text.
+
+**Verified** in the Chromium preview: after a successful search for "Low Fell" the panel shows three
+hits and the "In this KMZ" heading; clearing the box leaves 0 hits, 0 headings and no message. After a
+search that matches nothing, the message is shown, and clearing the box removes it. `npm run build`
+clean, `npm test` 88 passed.
+
+**Not verified:** the delete case, which cannot run in the browser demo (`isDesktop` is false, so the
+row's × is not rendered) — it goes through the same `selected` effect, unexercised on Windows.
