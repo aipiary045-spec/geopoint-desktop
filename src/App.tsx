@@ -470,8 +470,6 @@ export default function App() {
   // Outlives the toast: a failed export should still be readable after nine
   // seconds. Memory only, and capped — this is not a log file.
   const [log, setLog] = useState<{ at: string; text: string }[]>([]);
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<SearchHit[]>([]);
   // Coordinates typed or pasted into the Area panel. Kept beside the centre
   // rather than inside it so a half-typed pair never becomes a map position.
   const [coordText, setCoordText] = useState("");
@@ -1381,24 +1379,6 @@ export default function App() {
     }
   };
 
-  // Names are searched as you type, with a short pause so a 100k index is not
-  // queried once per keystroke.
-  useEffect(() => {
-    if (selected === null || query.trim().length < 2) {
-      setHits([]);
-      return;
-    }
-    const id = selected;
-    const timer = window.setTimeout(async () => {
-      try {
-        setHits(await searchFeatures(id, query, 20));
-      } catch (e) {
-        setStatus(e instanceof Error ? e.message : String(e));
-      }
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [selected, query]);
-
   const zoomToFeature = (d: FeatureDetail) => {
     const m = map.current;
     if (!m) return;
@@ -1671,7 +1651,6 @@ export default function App() {
         setSelected(null);
         setPreview(null);
         setResult(null);
-        setHits([]);
         setDetail(null);
         setViewInfo(null);
         setFeatureData(empty());
@@ -1812,6 +1791,77 @@ export default function App() {
         >
         <section>
           <h2>Area</h2>
+          {/* One search, above the mode switch: it behaves the same whether a
+              radius is being placed or an outline drawn, so it belongs to
+              neither branch. It is the only search in the window — the Library
+              tab had a second copy of it, which is one too many. */}
+          <label>
+            Find a place
+            <div className="coord-row">
+              <input
+                type="search"
+                placeholder="Pipeline, pad or address"
+                value={addrText}
+                onChange={(e) => {
+                  setAddrText(e.target.value);
+                  setAddrEmpty(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void findPlace();
+                }}
+                disabled={addrBusy}
+              />
+              <button
+                className="ghost"
+                onClick={() => void findPlace()}
+                disabled={addrBusy || addrText.trim() === ""}
+              >
+                {addrBusy ? "…" : "Find"}
+              </button>
+            </div>
+          </label>
+          {addrError !== null && (
+            <p className="coord-error" role="alert">
+              {addrError}
+            </p>
+          )}
+          {addrEmpty !== null && (
+            <p className="coord-error" role="alert">
+              Nothing in this KMZ and no address matches “{addrEmpty}”. Check the spelling, or click
+              the place on the map.
+            </p>
+          )}
+          {featureHits.length > 0 && (
+            <div className="addr-results">
+              <p className="hint">In this KMZ</p>
+              <ul className="hits">
+                {featureHits.map((hit) => (
+                  <li key={`feature-${hit.id}`}>
+                    <button className="hit" onClick={() => goToHit(hit)}>
+                      <strong>{hit.name ?? "(no name)"}</strong>
+                      <span>{hit.folder ?? "feature"} — click to open it</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {addrResults.length > 0 && (
+            <div className="addr-results">
+              {featureHits.length > 0 && <p className="hint">Addresses</p>}
+              <ul className="hits">
+                {addrResults.map((place) => (
+                  <li key={`${place.lat},${place.lon},${place.display_name}`}>
+                    <button className="hit" onClick={() => goToAddress(place)}>
+                      {place.display_name}
+                      <span>{place.kind ?? "place"} — click to centre here</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {addrAttribution !== null && <p className="attribution">{addrAttribution}</p>}
           <div className="segmented">
             <button
               className={mode === "circle" ? "seg on" : "seg"}
@@ -1829,75 +1879,6 @@ export default function App() {
 
           {mode === "circle" ? (
             <>
-              <label>
-                Find a place
-                <div className="coord-row">
-                  <input
-                    type="search"
-                    placeholder="Pipeline, pad or address"
-                    value={addrText}
-                    onChange={(e) => {
-                      setAddrText(e.target.value);
-                      setAddrEmpty(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void findPlace();
-                    }}
-                    disabled={addrBusy}
-                  />
-                  <button
-                    className="ghost"
-                    onClick={() => void findPlace()}
-                    disabled={addrBusy || addrText.trim() === ""}
-                  >
-                    {addrBusy ? "…" : "Find"}
-                  </button>
-                </div>
-              </label>
-              {addrError !== null && (
-                <p className="coord-error" role="alert">
-                  {addrError}
-                </p>
-              )}
-              {addrEmpty !== null && (
-                <p className="coord-error" role="alert">
-                  Nothing in this KMZ and no address matches “{addrEmpty}”. Check the spelling, or
-                  click the place on the map.
-                </p>
-              )}
-              {featureHits.length > 0 && (
-                <div className="addr-results">
-                  <p className="hint">In this KMZ</p>
-                  <ul className="hits">
-                    {featureHits.map((hit) => (
-                      <li key={`feature-${hit.id}`}>
-                        <button className="hit" onClick={() => goToHit(hit)}>
-                          <strong>{hit.name ?? "(no name)"}</strong>
-                          <span>{hit.folder ?? "feature"} — click to open it</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {addrResults.length > 0 && (
-                <div className="addr-results">
-                  {featureHits.length > 0 && <p className="hint">Addresses</p>}
-                  <ul className="hits">
-                    {addrResults.map((place) => (
-                      <li key={`${place.lat},${place.lon},${place.display_name}`}>
-                        <button className="hit" onClick={() => goToAddress(place)}>
-                          {place.display_name}
-                          <span>{place.kind ?? "place"} — click to centre here</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {addrAttribution !== null && (
-                <p className="attribution">{addrAttribution}</p>
-              )}
               {/* One disclosure holds every typed-centre field, so the panel is
                   the click-and-go path an occasional user needs: search or
                   click the map, pick a size, export. The numbers a surveyor
@@ -2201,32 +2182,6 @@ export default function App() {
             </ul>
           </section>
         )}
-
-        <section>
-          <h2>Find a place</h2>
-          <input
-            type="search"
-            placeholder="Name or description…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            disabled={selected === null}
-          />
-          {query.trim().length >= 2 && hits.length === 0 && (
-            <p className="hint">No matching features in this dataset.</p>
-          )}
-          {hits.length > 0 && (
-            <ul className="hits">
-              {hits.map((hit) => (
-                <li key={hit.id}>
-                  <button className="hit" onClick={() => goToHit(hit)}>
-                    <strong>{hit.name ?? "(no name)"}</strong>
-                    {hit.folder && <span>{hit.folder}</span>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
 
         <section>
           <h2>Saved areas</h2>

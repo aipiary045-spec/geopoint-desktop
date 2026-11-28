@@ -2814,3 +2814,27 @@ Windows, since the demo has no address service. **If it still finds nothing, the
 file, not the search:** the index covers `<name>` and `<description>` only. A KMZ whose names live in the
 attribute table (`ExtendedData`) has no searchable names and no map labels either, which would also
 explain the labels question left open on 2026-11-27. That needs reading the real file's structure.
+
+### 2026-11-28 (search) — one box, not two
+
+The Area panel's search and the Library tab's "Find a place" asked the same question in two places and
+answered it differently: the Library one searched the KMZ only, the Area one addresses only (until the
+change above). "Why do we need two searches?" had no good answer, so there is one.
+
+**Changed (`src/App.tsx`):**
+
+* The search moved to the top of the Area panel, **above** the Radius / Draw area switch, so it is not
+  tied to a mode and works while an outline is being drawn. It is the only search input in the window.
+* Deleted with it: the Library tab's "Find a place" section, the `query` and `hits` state, the 200 ms
+  debounced search effect, and the `setHits([])` reset on delete. `searchFeatures` is now called from
+  `findPlace` alone.
+* The Library tab is down to Datasets, Saved areas, Data explorer and the Setup disclosure.
+
+**Verified** in the Chromium preview: exactly one element in the document matches the search
+placeholder; the Library tab's headings are Datasets, Saved areas, Data explorer, Settings, Messages;
+in Draw area mode "reservoir" returns three KMZ hits (High Tor, Low Fell, Low Fell reservoir), and
+clicking High Tor opens the inspector while the mode stays on Draw area with the outline untouched at
+"0 points so far". `npm run build` clean, `npm test` 88 passed.
+
+**Not verified:** the same on Windows, and against the real KMZ — as above, nothing here has seen that
+file.
