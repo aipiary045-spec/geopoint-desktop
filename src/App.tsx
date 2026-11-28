@@ -210,6 +210,10 @@ const EXPLORE_PAGE = 100;
 
 const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [] });
 
+/** "1 area", "4 areas": a count without its noun is how a readout turns into a puzzle. */
+const tally = (n: number, one: string, many: string): string =>
+  `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
 /**
  * Area centroid of a closed ring, in the same lon/lat as the ring.
  *
@@ -539,6 +543,11 @@ export default function App() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [center, setCenter] = useState<[number, number]>([-1.5, 53.4]);
+  // The same point for effects that must not re-run as the pointer moves it:
+  // opening a file is allowed to ask whether the circle is anywhere near it.
+  const centerRef = useRef<[number, number]>([-1.5, 53.4]);
+  // The export readout, which is below the fold of a short window.
+  const resultRef = useRef<HTMLElement>(null);
   // One mile, so the panel opens on a round number in the units it reads.
   const [radius, setRadius] = useState(1_609.344);
   const [mode, setMode] = useState<Mode>("circle");
@@ -1132,6 +1141,10 @@ export default function App() {
   }, [mode]);
 
   useEffect(() => {
+    centerRef.current = center;
+  }, [center]);
+
+  useEffect(() => {
     traceArmedRef.current = traceArmed;
   }, [traceArmed]);
 
@@ -1245,6 +1258,13 @@ export default function App() {
           ],
           { padding: 60, duration: 0 },
         );
+        // A circle left over the last file measures nothing in this one, and a
+        // readout saying "0 features" on a file full of them reads as broken.
+        // Opening a file puts the area on its ground.
+        const [lon, lat] = centerRef.current;
+        if (lon < w || lon > e || lat < s || lat > n) {
+          setCenter([(w + e) / 2, (s + n) / 2]);
+        }
       }
     }
     void loadShapes();
@@ -1881,8 +1901,8 @@ export default function App() {
       if (out) {
         setResult(out);
         setStatus(
-          `Wrote ${out.features.toLocaleString()} features to ${out.output}` +
-            (out.validation_ok ? " — validated" : " — VALIDATION FAILED"),
+          `Saved ${tally(out.features, "feature", "features")} to ${out.output}` +
+            (out.validation_ok ? "" : " — but it could not be re-opened"),
         );
       }
     } catch (e) {
@@ -1925,6 +1945,13 @@ export default function App() {
     );
   }, [status]);
 
+  // The export section sits below the fold of a 768 px window, so the answer to
+  // "where did my file go" is scrolled to the moment there is one.
+  useEffect(() => {
+    if (!result) return;
+    resultRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [result]);
+
   // Escape closes whatever is covering the map, newest first.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1953,9 +1980,18 @@ export default function App() {
             <h1>GeoPoint</h1>
             <p>Export the KMZ for an area</p>
           </div>
-          <button className="ghost small" onClick={onImport} disabled={!isDesktop || busy !== null}>
-            Import KMZ…
-          </button>
+          {/* With nothing open the start panel below carries the import: one
+              control per state, and the filled one is always the next thing to
+              do. */}
+          {current && (
+            <button
+              className="ghost small"
+              onClick={onImport}
+              disabled={!isDesktop || busy !== null}
+            >
+              Import KMZ…
+            </button>
+          )}
         </header>
 
         <nav className="tabs" role="tablist" aria-label="Panel">
@@ -1983,31 +2019,55 @@ export default function App() {
 
         {/* Which KMZ the area is being cut from. It decides everything on both
             tabs and used to be readable only on the second one, so it sits
-            under the tabs, belonging to neither. */}
-        <div className="context">
-          <div className="context-what">
-            <span>{current ? "Working in" : "Nothing open"}</span>
-            <strong className={current ? "break" : "context-none"}>
-              {current ? current.name : isDesktop ? "no KMZ yet" : "the demo dataset"}
-            </strong>
-            <span className="context-meta">
-              {current
-                ? `${current.features.toLocaleString()} features · ${current.folders} folders`
-                : isDesktop
-                  ? "Import one to begin"
-                  : "Fictional, for trying the panel out"}
-            </span>
+            under the tabs, belonging to neither.
+
+            With nothing open it becomes the first-run panel instead: the four
+            steps of the job in the order they happen, and the filled button
+            that starts it. It leaves with the first import — after that the
+            panel's own controls say what to do, and a standing checklist would
+            be a tutorial nobody asked for. */}
+        {!current ? (
+          <section className="start">
+            <h2>No KMZ open yet</h2>
+            <ol className="steps">
+              <li>
+                <strong>Import the KMZ</strong> you were sent — every feature in it lands on
+                the map.
+              </li>
+              <li>
+                <strong>Find the place</strong> by name or address, or click the map.
+              </li>
+              <li>
+                <strong>Shape the area</strong> with a radius, or draw round it.
+              </li>
+              <li>
+                <strong>Export</strong> a KMZ holding only what is inside the area.
+              </li>
+            </ol>
+            {isDesktop ? (
+              <button className="primary" onClick={onImport} disabled={busy !== null}>
+                Import KMZ…
+              </button>
+            ) : (
+              <p className="hint">Import and export need the desktop app.</p>
+            )}
+          </section>
+        ) : (
+          <div className="context">
+            <div className="context-what">
+              <span>Working in</span>
+              <strong className="break">{current.name}</strong>
+              <span className="context-meta">
+                {current.features.toLocaleString()} features · {current.folders} folders
+              </span>
+            </div>
+            {tab === "area" && (
+              <button className="link" onClick={() => setTab("files")} title="Open the KMZ files tab">
+                Change
+              </button>
+            )}
           </div>
-          {tab === "area" && (
-            <button
-              className="link"
-              onClick={() => setTab("files")}
-              title="Open the KMZ files tab"
-            >
-              {current ? "Change" : "Open"}
-            </button>
-          )}
-        </div>
+        )}
 
         <div
           className="pane"
@@ -2125,6 +2185,10 @@ export default function App() {
           {addrAttribution !== null && <p className="attribution">{addrAttribution}</p>}
         </section>
 
+        {/* Hidden with nothing open: a slider and four sizes that cannot measure
+            anything are not a preview, they are a puzzle. The section arrives
+            with the file it measures. */}
+        {current && (
         <section>
           {/* The second half of the job, behind its own rule: a reader scanning
               the panel should not have to work out where searching stops and
@@ -2260,10 +2324,12 @@ export default function App() {
                 {traceArmed ? "Tracing — drag the map" : "Trace with drag"}
               </button>
               <p className="hint">
-                Click empty ground to add a corner, or arm Trace with drag to trace the
-                outline freehand (Shift+drag does the same). Clicking a pipeline, a pad edge
-                or a name opens it without losing the outline. Dragging the map pans;
-                dragging a corner handle moves that corner.
+                Click empty ground to add a corner — three corners close the outline.
+                Shift+drag draws it freehand instead.
+              </p>
+              <p className="hint">
+                Clicking a feature opens it without losing the outline. Drag a corner to move
+                it.
               </p>
               <p className="hint">
                 {ring.length} point
@@ -2293,11 +2359,12 @@ export default function App() {
           </label>
           {clip && (
             <p className="hint">
-              Features crossing the edge are trimmed.
-              {mode === "draw" ? " A drawn area must be convex." : ""}
+              Anything crossing the edge is cut off at the line.
+              {mode === "draw" ? " A drawn outline must bulge outward all the way round." : ""}
             </p>
           )}
         </section>
+        )}
 
         {busy && (
           <section className="progress">
@@ -2320,11 +2387,12 @@ export default function App() {
           </section>
         )}
         {result && (
-          <section className="result">
+          <section className="result" ref={resultRef}>
             <h2>Last export</h2>
             <p className="hint">
-              {result.features.toLocaleString()} features · {result.resources} resources ·{" "}
-              {result.validation_ok ? "re-imported and matched" : "validation failed"}
+              {tally(result.features, "feature", "features")} ·{" "}
+              {tally(result.resources, "linked file", "linked files")} ·{" "}
+              {result.validation_ok ? "checked by re-opening it" : "could not be re-opened"}
             </p>
             <p className="hint break">{result.output}</p>
             <div className="row2">
@@ -2382,17 +2450,20 @@ export default function App() {
           </ul>
         )}
 
-        {/* The sheet's key, at the foot of the area tab. */}
+        {/* The sheet's key, at the foot of the area tab. Nothing open means no
+            features to key. */}
+        {current && (
         <p className="legend">
           <span>
             <i className="swatch data" />
-            Dataset features
+            Features in the KMZ
           </span>
           <span>
             <i className="swatch area" />
             Area being exported
           </span>
         </p>
+        )}
         </div>
 
         <div
@@ -2406,8 +2477,8 @@ export default function App() {
           <section>
             <h2>KMZ files</h2>
             <p className="hint">
-              Nothing open yet. Use Import KMZ… at the top of this window to open the file
-              you were sent.
+              KMZ files you import are kept here, so opening one again is a click rather than
+              a search through folders.
             </p>
           </section>
         )}
@@ -2645,12 +2716,13 @@ export default function App() {
           <div className="reading-detail">
             {preview && (
               <p className="figures">
-                {formatArea(preview.totals.area_m2, AREA_UNIT)} land
+                {formatArea(preview.totals.area_m2, AREA_UNIT)} of land
                 <i>·</i>
-                {formatLength(preview.totals.length_m, LENGTH_UNIT)} road
+                {formatLength(preview.totals.length_m, LENGTH_UNIT)} of road
                 <i>·</i>
-                {preview.totals.polygons} poly / {preview.totals.lines} line /{" "}
-                {preview.totals.points} pt
+                {tally(preview.totals.polygons, "area", "areas")} /{" "}
+                {tally(preview.totals.lines, "line", "lines")} /{" "}
+                {tally(preview.totals.points, "point", "points")}
               </p>
             )}
             {preview && preview.sample.length > 0 && (

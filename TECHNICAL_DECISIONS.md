@@ -1330,3 +1330,47 @@ its tooltip names the missing precondition instead of describing what it would d
 window (measured in the preview, not assumed). A future map action — a legend, a measuring tool —
 joins the action side of the gap rather than the pill, and has to keep the shared 39 px height, since
 the floating explorer's clearance is written against it.
+
+## ADR-036 — The filled button is the next step, and the empty window is the instructions
+
+**Status:** accepted, 2026-11-28.
+
+With no KMZ open the panel showed a library-status strip, a `Open` link into another tab, and the
+whole Radius panel — presets, slider, unit box, trim option — none of which could measure anything,
+because there was no file to measure. The only control that mattered, `Import KMZ…`, was the
+window's quietest button. Nothing on the screen said what the four controls were for or which one
+came first, so the app assumed a reader who had been shown it once.
+
+**Decision.**
+
+1. **An empty state describes the job, in order, and carries the action.** With nothing open the
+   strip under the tabs is `No KMZ open yet` plus four numbered steps (import → find → shape →
+   export) and one filled `Import KMZ…`. It is removed by the first import: the controls it named
+   appear in its place, so it teaches once and never becomes furniture.
+2. **Controls that cannot act are not shown.** `Shape the area`, the trim option and the feature key
+   exist only while a file is open. A disabled slider is not a disabled control, it is a question.
+   Address search stays, because it still moves the map and still sets the centre.
+3. **One filled button, and it is the next action.** The filled slot marks what to do next rather
+   than a fixed function: the import while the window is empty, the export once there is something
+   to cut. The header's ghost `Import KMZ…` returns with the first file (loading another is a
+   secondary action then), so each state has exactly one way in to each action.
+4. **Readouts are written in the reader's words.** `poly / line / pt`, `road`, `resources`,
+   `re-imported and matched` and `convex` became `areas / lines / points`, `of road`, `linked
+   files`, `checked by re-opening it` and `must bulge outward all the way round`. A count carries
+   its noun through one `tally()` helper so `1 area` never prints as `1 areas`.
+5. **The circle follows the file.** A newly selected dataset whose bounds do not contain the
+   current centre moves the centre to the middle of that dataset, unless a restored session view is
+   already being applied. Otherwise the first file a person opens from a different region shows its
+   features around a circle that measures nothing — a correct `0 features` that reads as a fault.
+6. **A finished export is scrolled to.** `Last export` is below the fold in a 768 px window; the
+   answer to "where did my file go" cannot be nine seconds of toast.
+
+**Consequences.** The "one filled button" rule is now about the state, not the export, so any future
+primary action has to argue that it is the next step rather than that it is important. Hiding the
+area panel with nothing open means the panel's height changes at the first import — accepted, since
+the alternative is a first screen full of inert controls. The centre-on-open rule can override a
+centre the person placed by hand if they then switch files; that is the intended reading of "open
+this file and cut an area in it", and a saved area or session view still wins.
+
+**Not verified.** Windows/WebView2 is not available here: the real empty library, the native import
+dialog and the post-export scroll were seen only in the browser preview against a stubbed backend.

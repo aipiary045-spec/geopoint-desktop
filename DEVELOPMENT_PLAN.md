@@ -3092,3 +3092,54 @@ empty-list states above were read at 1366 × 768 and 910 × 512 from the stub, w
 **Not verified.** A real empty library in Windows/WebView2 — the stub is the browser's, not the
 packaged window's. The disabled chip explains itself on hover; a reader who never hovers has the
 greyed chip and the panel's own sentence, which is the intended fallback and not a tested one.
+
+### 2026-11-28 (first run) — the empty window says what to do, in the order it happens
+
+The app was usable only if you already knew its shape. With no KMZ open the panel opened on
+`Nothing open / no KMZ yet / Import one to begin`, one outfit in a 10 px strip, a single `Open`
+link two tabs from the work, and then the *entire* Radius panel: presets, slider, a number box,
+`Trim features at the edge`. None of it could measure anything, and nothing on the screen said
+which part to touch first. The one control that mattered was a ghost `Import KMZ…` in the header.
+
+The readouts were written for the person who built the index, not the person cutting a lease:
+`4 poly / 5 line / 1 pt`, `12.82 mi road`, `re-imported and matched`, `resources`, `A drawn area
+must be convex`.
+
+* **The empty panel is the first run.** With nothing open, the strip under the tabs becomes
+  `No KMZ open yet` and four numbered steps — import, find the place, shape the area, export —
+  over one filled `Import KMZ…` button. It disappears with the first import; the controls it
+  described take its place, so it is an empty state rather than a manual.
+* **One filled button per state.** The header's ghost import hides while nothing is open (the
+  start panel carries the import); with a file open it returns for loading another. The filled
+  button is always the next step: import when the window is empty, export when it is not.
+* **No dead controls.** `Shape the area`, the trim option and the feature key are hidden until
+  there is a KMZ, because a slider that cannot measure anything is not a preview. `Find a place`
+  stays: an address still moves the map and still sets the centre.
+* **The circle follows the file.** Opening a KMZ whose bounds do not contain the current centre
+  moves the centre to the middle of that file (unless a saved session view outranks it). Before
+  this, the first import of a file from anywhere but the previous spot showed its features and a
+  circle measuring nothing, with a readout of `0 features` that looked like a failure.
+* **Plain words in the readouts.** `467.62 ac of land · 12.82 mi of road · 4 areas / 5 lines /
+  1 point`, `10 features · 3 linked files · checked by re-opening it`, `Anything crossing the edge
+  is cut off at the line`, `A drawn outline must bulge outward all the way round`. The export
+  toast says `Saved 10 features to …` instead of `Wrote … — validated`.
+* **Where the file went.** The `Last export` section sits below the fold of a 768 px window, so a
+  finished export scrolls it into view instead of relying on a toast that fades in nine seconds.
+* The four-line Draw instruction is two short ones (`Click empty ground to add a corner — three
+  corners close the outline. Shift+drag draws it freehand instead.`), and the Files tab's empty
+  sentence now explains what the library is for rather than repeating the import instruction.
+
+**Verified** in the preview from a stubbed desktop backend (empty `list_datasets`, null session):
+at 1366 × 768 the start panel is 331 × 240 with the button full width at 299 × 39, four steps
+each on one or two lines, and the panel does not scroll; at 960 × 640 (the app's minimum window)
+all four steps and the button fit with `scrollHeight === clientHeight` (640). `Find a place`
+follows, `Shape the area` and the key are absent, and the Files tab shows the reworded library
+sentence. The demo state is unchanged apart from the new words in the figures line and the key:
+`467.62 ac of land · 12.82 mi of road · 4 areas / 5 lines / 1 point`, `Features in the KMZ`.
+
+`tsc --noEmit` clean, `npm run build` clean, `npm test` 88 passed.
+
+**Not verified.** No Windows/WebView2 machine: the real empty library, the real import dialog and
+the scroll-into-view after a real export are unexercised. The centre-on-open rule is exercised
+only through the demo dataset, whose bounds already contain the default centre, so the branch
+that moves the circle has not been seen run against a real file from elsewhere.

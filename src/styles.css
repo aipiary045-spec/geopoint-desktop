@@ -139,6 +139,46 @@ body {
 /* Level with the name, not the "working in" label above it. */
 .context .link { flex: 0 0 auto; margin-top: 14px; font-size: 12.5px; }
 
+/* Nothing open: the panel is the four steps of the job, in order, and the one
+   button that starts it. It is an empty state, not a manual — the moment a file
+   is open it is gone, and the controls it described are there in its place. */
+.start {
+  flex: 0 0 auto;
+  gap: 10px;
+  padding: 13px 16px 14px;
+  background: var(--field);
+  border-bottom: 1px solid var(--rule);
+}
+.steps {
+  counter-reset: step;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-dim);
+}
+/* The number hangs in the margin rather than sitting in a grid cell: a grid
+   item of its own splits the sentence and sets the words one to a line. */
+.steps li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 23px;
+}
+.steps li::before {
+  content: counter(step) ".";
+  position: absolute;
+  left: 0;
+  top: 1px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.steps strong { color: var(--ink); font-weight: 600; }
+
 .pane {
   flex: 1;
   min-height: 0;
@@ -167,8 +207,10 @@ h2 {
   letter-spacing: 0.01em;
 }
 
-/* Ink is action. The only filled button in the window is the export, and it
-   lives in the map collar. */
+/* Ink is action, and there is one filled button in the window: the next thing
+   to do. With a KMZ open that is the export, in the collar; with nothing open it
+   is the import, in the first-run panel. Never both — the empty window has no
+   export to offer. */
 button.primary {
   background: var(--ink);
   color: var(--paper);
