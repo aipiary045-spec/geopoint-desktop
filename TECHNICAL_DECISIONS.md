@@ -1468,3 +1468,28 @@ filter and the inspector cannot drift apart again.
 
 **Not verified.** Windows/WebView2; and two of the strings (`The KML text for this place`,
 `Details from the file`) are not reachable in the browser demo, whose features carry no markup.
+
+## ADR-041 — The filter offers words; the store expands them
+
+**Status:** accepted, 2026-11-28.
+
+The Type filter listed one option per geometry name, labelled with the plain word from ADR-040. A
+KMZ with `Polygon` and `MultiPolygon` features produced two options both reading `Area`, two
+`LineString`/`MultiLineString` options both reading `Line`, and a count split between them — a
+reader could not choose between two identical labels, and one option's count understated what it
+would show.
+
+**Decision.** The filter is a choice between words, not spellings. `typeGroups()` groups the
+facets by word and sums their counts, so there is exactly one option per word. The value sent is
+the word (`area`, `line`, `point`) or, for a name the app has not met, the name as written. The
+store expands a word to every name it covers — `%Polygon%`, `%Line%`/`%Track%`, `%Point%` — and
+matches anything else exactly. `matchesType()` in `src/geometry.ts` is the browser mirror of that
+clause, and the two are expected to answer identically.
+
+**Consequences.** Adding a new geometry spelling does not add an option as long as it contains one
+of the three words; a genuinely new kind (a `Model`, a `GeometryCollection`) still gets its own
+option, printed as the file spells it, until it is given a word. The count on an option is now the
+total the table will show for it, which the tests assert for the demo data.
+
+**Not verified.** The SQL was not compiled in this environment (no Rust toolchain); `cargo test` in
+CI is what confirms it.

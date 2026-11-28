@@ -213,6 +213,11 @@ export type ExplorerSort = "id" | "name" | "folder" | "type" | "area" | "length"
 export interface ExplorerQuery {
   datasetId: number;
   text: string | null;
+  /**
+   * One of the plain words the filter offers — `area`, `line`, `point` — or a
+   * geometry name as the file spells it. The store expands a word to every
+   * name it covers, so `area` finds `Polygon` and `MultiPolygon` alike.
+   */
   geomType: string | null;
   folder: string | null;
   sort: ExplorerSort;

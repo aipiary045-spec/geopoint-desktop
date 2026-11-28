@@ -3247,3 +3247,35 @@ passed.
 browser demo (its features carry no `raw_xml` or attributes), so those two strings were compiled but
 not seen rendered. The storage line (`Search data … saved KMZ files …`) and the `not read` count
 need a real library and an unreadable element, so they are also unrendered. No Windows/WebView2.
+
+### 2026-11-28 (feature list) — one Type option per word, and a filter that covers it
+
+The Type filter offered one option per geometry name in the file, labelled with the plain word
+from the copy pass. A file holding both `Polygon` and `MultiPolygon` therefore offered two options
+both reading `Area` — the same with `LineString` and `MultiLineString` — and neither could be told
+from the other. The counts could not be added up either, so the two numbers were worse than one.
+
+* `src/geometry.ts` now holds the one mapping: `plainType()` for the word, `typeKey()` for the
+  value the filter sends (`area`, `line`, `point`, or a name the app has not met, spelled as the
+  file spells it), `typeGroups()` for the options, and `matchesType()` as the mirror of the store's
+  clause.
+* The select is built from `typeGroups(facets.types)`, which groups by word and sums the counts:
+  `Point (11) / Area (8) / Line (6)`. Order is count, then word, as before.
+* The store's `WHERE` clause expands a word to every name it covers
+  (`area` → `%Polygon%`, `line` → `%Line%` or `%Track%`, `point` → `%Point%`) and still matches an
+  exact name for anything else. One bound value is referenced four times, so the parameter count is
+  unchanged. The browser demo mirrors it through `matchesType()`.
+* A Rust test (`a_kind_filter_covers_every_name_that_reads_as_that_word`) pins the clause to the
+  fixture: `area` finds the polygon, `line` the line, `point` the four points, `Model` nothing, and
+  an exact `Polygon` still works.
+
+**Verified** in the preview against a stubbed library whose facets were
+`Point 11 · Polygon 6 · MultiPolygon 2 · LineString 5 · MultiLineString 1`: the filter offered
+`Point (11) / Area (8) / Line (6)` — three options, no duplicate word — and choosing `Area` sent
+`geomType: "area"` and listed both the `Polygon` and `MultiPolygon` rows, each still reading `Area`
+in the Type column. `tsc --noEmit` clean, `npm run build` clean, `npm test` 95 passed (4 files,
+including the new `geometry.test.ts`, which also checks that each demo option's count equals the
+number of rows it returns).
+
+**Not verified.** The Rust side was not compiled here (no toolchain in this sandbox); the clause and
+its test are checked by `cargo test` in CI, and this entry will be corrected if that run fails.

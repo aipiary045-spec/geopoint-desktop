@@ -1693,8 +1693,19 @@ fn explorer_where(filter: &ExplorerFilter) -> (String, Vec<Value>) {
         }
     }
     if let Some(kind) = filter.geom_type.as_deref().filter(|k| !k.is_empty()) {
+        // The table's Type filter offers the plain words the readouts use, so
+        // `area` has to cover `Polygon` and `MultiPolygon` alike, and `line`
+        // covers `LineString`, `MultiLineString` and a `gx:Track`. Anything
+        // else is a name the app has not met, and is matched as the file
+        // spells it. LIKE is ASCII case-insensitive, which is what KML names
+        // need; the same bound value is referenced four times.
         let at = values.len() + 1;
-        clauses.push(format!("f.geom_type = ?{at}"));
+        clauses.push(format!(
+            "(f.geom_type = ?{at}
+              OR (?{at} = 'area' AND f.geom_type LIKE '%Polygon%')
+              OR (?{at} = 'line' AND (f.geom_type LIKE '%Line%' OR f.geom_type LIKE '%Track%'))
+              OR (?{at} = 'point' AND f.geom_type LIKE '%Point%'))"
+        ));
         values.push(Value::Text(kind.to_string()));
     }
     if let Some(folder) = filter.folder.as_deref().filter(|f| !f.is_empty()) {

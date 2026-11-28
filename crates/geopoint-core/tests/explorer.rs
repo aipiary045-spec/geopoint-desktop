@@ -147,6 +147,33 @@ fn geometry_type_selects_one_kind() {
 }
 
 #[test]
+fn a_kind_filter_covers_every_name_that_reads_as_that_word() {
+    let (_dir, store, dataset) = setup();
+    // The table offers `Area`, not `Polygon`: one option has to find every
+    // shape the word covers, or it would hide rows it had just counted. The
+    // multi-part spellings are the reason the filter is a word rather than a
+    // name; the fixture has the single-part ones.
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("area".into())),
+        vec!["Far field".to_string()]
+    );
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("line".into())),
+        vec!["Drain".to_string()]
+    );
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("point".into())).len(),
+        4
+    );
+    // A name the app has not met is still matched as the file spells it.
+    assert!(page(&store, dataset, |f| f.geom_type = Some("Model".into())).is_empty());
+    assert_eq!(
+        page(&store, dataset, |f| f.geom_type = Some("Polygon".into())),
+        vec!["Far field".to_string()]
+    );
+}
+
+#[test]
 fn a_folder_filter_includes_its_subfolders() {
     let (_dir, store, dataset) = setup();
     // `Yard` holds Gate itself and two features in `Yard / Tools`.

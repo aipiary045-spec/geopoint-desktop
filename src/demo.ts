@@ -19,6 +19,7 @@ import type {
   MapView,
   SearchHit,
 } from "./api";
+import { matchesType } from "./geometry";
 
 type Position = [number, number];
 type Geometry =
@@ -525,7 +526,7 @@ export function demoExplorerPage(query: ExplorerQuery): ExplorerPage {
   const matches = DEMO_FEATURES.filter((f) => {
     const haystack = `${f.name} ${f.description} ${f.folder}`.toLowerCase();
     if (!words.every((word) => haystack.includes(word))) return false;
-    if (query.geomType && f.geometry.type !== query.geomType) return false;
+    if (query.geomType && !matchesType(f.geometry.type, query.geomType)) return false;
     if (folder && f.folder !== folder && !f.folder.startsWith(`${folder} / `)) return false;
     return true;
   }).map((f) => ({

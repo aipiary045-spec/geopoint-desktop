@@ -67,6 +67,7 @@ import {
 } from "./mapwidgets";
 import type { AreaUnit, LengthUnit } from "./units";
 import { formatArea, formatLength, lengthFromSi, lengthInSi, radiusPresets } from "./units";
+import { plainType, typeGroups } from "./geometry";
 
 type Mode = "circle" | "draw";
 type Basemap = "street" | "satellite" | "offline";
@@ -213,20 +214,6 @@ const empty = (): FeatureCollection => ({ type: "FeatureCollection", features: [
 /** "1 area", "4 areas": a count without its noun is how a readout turns into a puzzle. */
 const tally = (n: number, one: string, many: string): string =>
   `${n.toLocaleString()} ${n === 1 ? one : many}`;
-
-/**
- * The geometry names the KML uses, in the words the readouts already use.
- * `Polygon` is a mapping word; the collar says "4 areas / 5 lines / 1 point",
- * and the table, the filter and the inspector should not disagree with it.
- */
-const plainType = (kind: string | null | undefined): string => {
-  if (!kind) return "—";
-  const k = kind.toLowerCase();
-  if (k.includes("polygon")) return "Area";
-  if (k.includes("line") || k.includes("track")) return "Line";
-  if (k.includes("point")) return "Point";
-  return kind;
-};
 
 /**
  * Area centroid of a closed ring, in the same lon/lat as the ring.
@@ -2810,9 +2797,9 @@ export default function App() {
                 }}
               >
                 <option value="">All types</option>
-                {(facets?.types ?? []).map(([kind, count]) => (
-                  <option key={kind} value={kind}>
-                    {plainType(kind)} ({count.toLocaleString()})
+                {typeGroups(facets?.types ?? []).map((group) => (
+                  <option key={group.key} value={group.key}>
+                    {group.label} ({group.count.toLocaleString()})
                   </option>
                 ))}
               </select>
