@@ -1494,3 +1494,29 @@ total the table will show for it, which the tests assert for the demo data.
 **Verified.** No Rust toolchain here, but the push ran CI (run 46173181656): `cargo test
 --workspace` passed, including `a_kind_filter_covers_every_name_that_reads_as_that_word`, and the
 clippy and format steps passed before it.
+
+## ADR-042 — A `MultiGeometry` is indexed by its parts, not by itself
+
+**Status:** accepted, 2026-11-28.
+
+A `<MultiGeometry>` is a container. Its `geom_type` was the container's element name, so the
+Type filter listed `MultiGeometry` as an option of its own while the three words beside it —
+`Area`, `Line`, `Point` — could not find the feature, and the Type column counted it as nothing.
+A KMZ that splits one boundary into several polygons, which is what Earth writes, produced
+exactly that.
+
+**Decision.** The name is derived from the parts when the file is read. `multi_geometry_name()`
+returns `MultiPolygon`, `MultiLineString` or `MultiPoint` when every part is of one kind, and
+`None` when the set mixes kinds — the caller then keeps the container's own name. Both readers
+call the same function: the node tree collects the parts it walks, the streaming ingester counts
+the geometry elements one level inside the container. No SQL changed: the store's word clauses
+already match by `LIKE '%Polygon%'`, `%Line%`, `%Point%`, so a named set is found by the word its
+name contains.
+
+**Consequences.** The names the index stores are not KML element names for these rows; they are
+geometry names in the same family as `MultiPolygon`/`MultiLineString`/`MultiPoint` in GeoJSON,
+and nothing writes them into a file — export is the original markup. Reports that print the raw
+`geom_type` now print the new name. A genuinely mixed set stays `MultiGeometry` and stays its own
+option, which is honest: no one word is true of a set holding an area and a line. A library
+imported before this change keeps the old name on those rows until the KMZ is read again, because
+the parts are known from the file, not from the stored row.

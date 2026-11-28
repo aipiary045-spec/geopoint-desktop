@@ -3281,3 +3281,37 @@ number of rows it returns).
 not be compiled here. The push ran GitHub Actions (run 46173181656, commit `39c8c3f`): front-end
 build, test and lint passed, `cargo test --workspace` passed with the new test, and the Windows
 shell job passed. The SQL is therefore compiled and exercised, not only reasoned about.
+
+### 2026-11-28 (index) — a multi-part feature is named by its parts
+
+A placemark whose shapes sit inside one `<MultiGeometry>` was indexed as `MultiGeometry`.
+That is the name of a container, not of anything on the ground: the Type filter offered it
+as a fourth option beside `Area`, `Line` and `Point`, and choosing any of those three left the
+feature out. A KMZ exported from Earth carries a split property boundary as one
+`MultiGeometry` of polygons, so a whole crop of features could not be filtered for.
+
+* `multi_geometry_name()` in `crates/geopoint-core/src/tree.rs` is the one rule, and both
+  readers call it. A set of polygons is `MultiPolygon`, of lines `MultiLineString`, of points
+  `MultiPoint` — each of which already reads as `Area`, `Line` or `Point` in the window and is
+  already covered by the store's `%Polygon%` / `%Line%` / `%Point%` clauses.
+* The node tree hands the parts it walks to `collect_parts()`. The streaming ingester records
+  the geometry elements that are direct children of the container (`Capture::parts`, with
+  `multi_depth`, so a `<LinearRing>` inside a `<Polygon>` is not counted as a part).
+* A set that really mixes an area with a line has no single true word, so it keeps
+  `MultiGeometry` and stays its own option; calling it `Area` would hide half of it.
+* `tree_parity` now expects `MultiPolygon` / `MultiLineString` from the tree, and a new
+  `a_multi_part_feature_is_found_by_what_it_holds` imports one placemark per kind plus a mixed
+  one: `area`, `line` and `point` each find what they cover, only the mixed one answers to
+  `MultiGeometry`, and the Type column's own names come back from the rows.
+  `src/geometry.test.ts` pins that no word claims a mixed set.
+
+**Verified locally, in full.** A Rust toolchain was installed into this sandbox for this change
+(it was not there before), so the Rust was compiled rather than only reasoned about:
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo test --workspace` all pass, the new test included. On the front end `npx tsc --noEmit`,
+`npm run build` and `npm test` pass (95 tests, 4 files).
+
+**Not verified.** No browser pass: the demo file has no multi-part feature, so the preview would
+show the same three options as before, and the thing that had to be checked — the SQL that finds
+these features — is what the new Rust test exercises. No Windows/WebView2. A library imported
+before this change keeps `MultiGeometry` on those rows until the KMZ is imported again.
